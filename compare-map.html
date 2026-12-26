@@ -40,7 +40,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const params = new URLSearchParams(window.location.search);
-    const scope = (params.get('scope') || 'ward').toLowerCase(); // 'ward' | 'prov'
+    const scope = (params.get('scope') || 'ward').toLowerCase();
     const newProv = params.get('newProv') || '';
     const newWard = params.get('newWard') || '';
     const code = params.get('code') || '';
@@ -76,24 +76,36 @@
     const infoEl = document.getElementById('info');
     const legendEl = document.getElementById('legend');
 
+    async function fetchJsonStep(url, label, timeoutMs = 15000) {
+      infoEl.textContent = `Đang tải ${label}...`;
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+        if (!res.ok) throw new Error(`${label} lỗi HTTP ${res.status}`);
+        return await res.json();
+      } finally {
+        clearTimeout(t);
+      }
+    }
+
     let provIndexCache = null;
     async function loadProvIndex() {
       if (provIndexCache) return provIndexCache;
       try {
-        const res = await fetch('./prov-index.json', { cache: 'no-store' });
-        if (res.ok) {
-          provIndexCache = await res.json();
-          return provIndexCache;
-        }
-      } catch (_) {}
-      return {};
+        provIndexCache = await fetchJsonStep('./prov-index.json', 'prov-index.json');
+      } catch (_) {
+        provIndexCache = {};
+      }
+      return provIndexCache;
     }
 
     async function resolveGeojsonUrl(provName) {
       const idx = await loadProvIndex();
       const target = stripProv(provName);
       for (const [name1, fileName] of Object.entries(idx)) {
-        if (stripProv(name1) === target || target.includes(stripProv(name1))) {
+        const k = stripProv(name1);
+        if (k === target || (k && target && (target.includes(k) || k.includes(target)))) {
           return `./geojson/${fileName}`;
         }
       }
@@ -125,91 +137,3 @@
         });
       });
     }
-
-    (async () => {
-      try {
-        const resMap = await fetch('./new-to-old.json', { cache: 'no-store' });
-        if (!resMap.ok) throw new Error('Không tải được new-to-old.json');
-        const mapping = await resMap.json();
-
-        const boundsGroup = L.featureGroup().addTo(map);
-        const legendItems = [];
-
-        if (scope === 'prov') {
-          const pInfo = mapping.provinces[normKey(newProv)];
-          if (!pInfo) {
-            infoEl.textContent = `Không tìm thấy dữ liệu tỉnh/thành mới: ${newProv}`;
-            return;
-          }
-          infoEl.textContent = `Mới: ${pInfo.prov} (gồm ${pInfo.oldProvs.length} tỉnh/TP cũ)`;
-
-          for (let i = 0; i < pInfo.oldProvs.length; i++) {
-            const oldProvName = pInfo.oldProvs[i];
-            const color = PALETTE[i % PALETTE.length];
-            try {
-              const url = await resolveGeojsonUrl(oldProvName);
-              const r = await fetch(url);
-              if (!r.ok) continue;
-              const data = await r.json();
-
-              const layer = L.geoJSON(data, {
-                style: { color: color, weight: 1.5, fillColor: color, fillOpacity: 0.22 },
-                onEachFeature: (f, l) => {
-                  const p = f.properties || {};
-                  l.bindPopup(
-                    `<b>Cũ: ${p.NAME_3 || ''}</b><br>` +
-                    `${p.NAME_2 || ''}, ${p.NAME_1 || oldProvName}<br>` +
-                    `<span style="color:#1d4ed8;"><b>→ Mới:</b> ${pInfo.prov}</span>`
-                  );
-                }
-              }).addTo(boundsGroup);
-
-              legendItems.push({
-                color,
-                label: oldProvName,
-                sub: 'Tỉnh/TP cũ',
-                layer
-              });
-            } catch (_) {}
-          }
-
-          if (boundsGroup.getLayers().length) {
-            map.fitBounds(boundsGroup.getBounds(), { padding: [24, 24] });
-          }
-          renderLegend(`Các tỉnh/TP cũ hợp thành ${pInfo.prov}`, legendItems);
-          return;
-        }
-
-        // scope === 'ward'
-        let wInfo = null;
-        if (code && mapping.wards[`code:${code}`]) {
-          wInfo = mapping.wards[`code:${code}`];
-        } else {
-          wInfo = mapping.wards[`name:${normKey(newProv)}|${normKey(newWard)}`];
-        }
-        if (!wInfo) {
-          infoEl.textContent = `Không tìm thấy dữ liệu xã/phường mới: ${newWard} (${newProv})`;
-          return;
-        }
-
-        infoEl.textContent = `Mới: ${wInfo.name} — ${wInfo.prov} (gồm ${wInfo.olds.length} đơn vị cũ)`;
-
-        // Tải từng tệp GeoJSON tỉnh cũ cần thiết
-        const geoCache = {};
-        for (const oldProvName of wInfo.oldProvs) {
-          try {
-            const url = await resolveGeojsonUrl(oldProvName);
-            const r = await fetch(url);
-            if (r.ok) geoCache[oldProvName] = await r.json();
-          } catch (_) {}
-        }
-
-        // Vẽ từng mảnh cũ theo danh sách olds với màu riêng biệt
-        wInfo.olds.forEach((o, i) => {
-          const data = geoCache[o.prov];
-          if (!data) return;
-          const nDist = normalize(o.dist);
-          const nWard = normalize(o.ward);
-          const matched = (data.features || []).filter(f => {
-            const p = f.properties || {};
-            const okDist = !nDist || normalize(p.NAME_2).includes(nDist) || nDist
