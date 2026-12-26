@@ -6,22 +6,42 @@
   <title>So sánh Ranh giới Cũ ↔ Mới (01/07/2025)</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
-    html, body, #map { margin: 0; padding: 0; height: 100%; font-family: system-ui, sans-serif; }
+    html, body, #map { margin: 0; padding: 0; height: 100%; font-family: system-ui, -apple-system, sans-serif; }
     .info-box {
       position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
-      z-index: 1000; background: #fff; padding: 8px 14px; border-radius: 8px;
+      z-index: 1000; background: #ffffff; padding: 8px 14px; border-radius: 8px;
       box-shadow: 0 2px 10px rgba(0,0,0,0.25); font-size: 14px; max-width: 92%;
       text-align: center; color: #0f172a; font-weight: 700;
     }
+    .legend-box {
+      position: fixed; bottom: 16px; left: 10px; z-index: 1000;
+      background: rgba(255, 255, 255, 0.96); border: 1px solid #cbd5e1;
+      border-radius: 10px; padding: 10px 12px; max-width: 310px; max-height: 44vh;
+      overflow-y: auto; box-shadow: 0 3px 12px rgba(0,0,0,0.2); font-size: 13px; color: #0f172a;
+    }
+    .legend-title { font-weight: 800; margin-bottom: 6px; font-size: 13px; color: #1e3a8a; }
+    .legend-item {
+      display: flex; align-items: flex-start; gap: 8px; padding: 5px 4px;
+      border-radius: 6px; cursor: pointer; line-height: 1.3;
+    }
+    .legend-item:hover { background: #eff6ff; }
+    .swatch {
+      width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0;
+      margin-top: 2px; border: 1px solid rgba(0,0,0,0.35);
+    }
+    .legend-sub { display: block; color: #475569; font-size: 12px; }
   </style>
 </head>
 <body>
   <div id="info" class="info-box">Đang khởi tạo...</div>
+  <div id="legend" class="legend-box" style="display:none;"></div>
   <div id="map"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const infoEl = document.getElementById('info');
+    const legendEl = document.getElementById('legend');
+
     window.addEventListener('error', e => {
       infoEl.textContent = 'Lỗi JS: ' + (e.message || e.type);
     });
@@ -29,10 +49,71 @@
       infoEl.textContent = 'Lỗi Promise: ' + (e.reason && e.reason.message ? e.reason.message : e.reason);
     });
 
+    const PALETTE = [
+      '#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed',
+      '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5',
+      '#0d9488', '#be123c'
+    ];
+
+    const normalize = s => (s || '')
+      .toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/\b(tinh|thanh pho|tp|quan|huyen|thi xa|phuong|xa|thi tran)\b\.?/g, '')
+      .replace(/[^a-z0-9]/g, '');
+
+    const stripProv = s => (s || '')
+      .toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/\b(tinh|thanh pho|tp)\b\.?/g, '')
+      .replace(/[^a-z0-9]/g, '');
+
+    const normKey = s => String(s || '').trim().toLowerCase();
+
+    async function fetchJsonStep(url, label, timeoutMs = 20000) {
+      infoEl.textContent = `Đang tải ${label}...`;
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+        if (!res.ok) throw new Error(`${label} lỗi HTTP ${res.status}`);
+        return await res.json();
+      } finally {
+        clearTimeout(t);
+      }
+    }
+
+    function renderLegend(title, items, map) {
+      if (!items.length) return;
+      legendEl.style.display = 'block';
+      legendEl.innerHTML = `<div class="legend-title">${title}</div>` +
+        items.map((it, i) => `
+          <div class="legend-item" data-idx="${i}">
+            <span class="swatch" style="background:${it.color};"></span>
+            <span>
+              <strong>${it.label}</strong>
+              ${it.sub ? `<span class="legend-sub">${it.sub}</span>` : ''}
+            </span>
+          </div>
+        `).join('');
+
+      legendEl.querySelectorAll('.legend-item').forEach(el => {
+        el.addEventListener('click', () => {
+          const it = items[Number(el.dataset.idx)];
+          if (it && it.layer && it.layer.getBounds) {
+            it.layer.bringToFront();
+            map.fitBounds(it.layer.getBounds(), { padding: [36, 36] });
+            if (it.layer.openPopup) it.layer.openPopup();
+          }
+        });
+      });
+    }
+
     (async () => {
       try {
         if (typeof L === 'undefined') {
-          infoEl.textContent = 'Không tải được thư viện Leaflet (kiểm tra mạng/CDN).';
+          infoEl.textContent = 'Không tải được thư viện Leaflet.';
           return;
         }
         const map = L.map('map').setView([10.0452, 105.7469], 10);
@@ -41,24 +122,6 @@
         }).addTo(map);
 
         const params = new URLSearchParams(location.search);
-        const code = params.get('code') || '';
-        infoEl.textContent = 'Đang tải new-to-old.json...';
-
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 20000);
-        const res = await fetch('./new-to-old.json', { cache: 'no-store', signal: ctrl.signal });
-        clearTimeout(t);
-
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const mapping = await res.json();
-        const wInfo = code && mapping.wards && mapping.wards['code:' + code];
-        infoEl.textContent = wInfo
-          ? `Mới: ${wInfo.name} — ${wInfo.prov} (${wInfo.olds.length} mảnh cũ)`
-          : `Đã tải new-to-old.json (${Object.keys(mapping.wards || {}).length} xã/phường). Chưa khớp code=${code}`;
-      } catch (err) {
-        infoEl.textContent = 'Lỗi: ' + (err.name === 'AbortError' ? 'Quá 20s tải new-to-old.json' : err.message);
-      }
-    })();
-  </script>
-</body>
-</html>
+        const scope = (params.get('scope') || 'ward').toLowerCase();
+        const newProv = params.get('newProv') || '';
+        const newWard = params.get('newWard') || '';
