@@ -43,9 +43,13 @@
       var infoEl = document.getElementById('info');
       var legendEl = document.getElementById('legend');
 
-      window.onerror = function (msg) {
-        infoEl.textContent = 'Lỗi JS: ' + msg;
-      };
+      function showErr(msg) {
+        infoEl.textContent = 'Lỗi: ' + msg;
+      }
+      window.onerror = function (msg) { showErr(msg); };
+      window.addEventListener('unhandledrejection', function (e) {
+        showErr(e && e.reason ? (e.reason.message || e.reason) : 'Promise lỗi');
+      });
 
       var PALETTE = [
         '#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed',
@@ -61,9 +65,7 @@
 
       function stripDiacritics(str) {
         var s = String(str || '').toLowerCase();
-        if (s.normalize) {
-          s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        }
+        if (s.normalize) s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         return s.replace(/đ/g, 'd');
       }
 
@@ -71,9 +73,7 @@
         var raw = String(str || '');
         if (normCache[raw] !== undefined) return normCache[raw];
         var s = stripDiacritics(raw)
-          .replace(/thanh pho/g, '').replace(/tinh/g, '').replace(/quan/g, '')
-          .replace(/huyen/g, '').replace(/thi xa/g, '').replace(/phuong/g, '')
-          .replace(/thi tran/g, '').replace(/xa/g, '')
+          .replace(/thanh pho|tinh|quan|huyen|thi xa|phuong|thi tran|xa/g, '')
           .replace(/[^a-z0-9]/g, '');
         normCache[raw] = s;
         return s;
@@ -83,7 +83,7 @@
         var raw = String(str || '');
         if (provCache[raw] !== undefined) return provCache[raw];
         var s = stripDiacritics(raw)
-          .replace(/thanh pho/g, '').replace(/tinh/g, '').replace(/\btp\b/g, '')
+          .replace(/thanh pho|tinh|\btp\b/g, '')
           .replace(/[^a-z0-9]/g, '');
         provCache[raw] = s;
         return s;
@@ -93,20 +93,27 @@
         return String(str || '').trim().toLowerCase();
       }
 
-      function fetchJsonCached(url) {
+      function fetchJsonCached(url, timeoutMs) {
+        timeoutMs = timeoutMs || 15000;
         if (jsonCache[url]) return Promise.resolve(jsonCache[url]);
         if (inflight[url]) return inflight[url];
-        inflight[url] = fetch(url)
+
+        var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs) : null;
+
+        inflight[url] = fetch(url, ctrl ? { signal: ctrl.signal } : undefined)
           .then(function (res) {
-            if (!res.ok) throw new Error('HTTP ' + res.status);
+            if (!res.ok) throw new Error('HTTP ' + res.status + ' (' + url + ')');
             return res.json();
           })
           .then(function (data) {
+            if (timer) clearTimeout(timer);
             jsonCache[url] = data;
             delete inflight[url];
             return data;
           })
           .catch(function (err) {
+            if (timer) clearTimeout(timer);
             delete inflight[url];
             throw err;
           });
@@ -119,7 +126,7 @@
         var features = (geojson && geojson.features) || [];
         for (var i = 0; i < features.length; i++) {
           var f = features[i];
-          var prop = f.properties || {};
+          var prop = (f && f.properties) || {};
           var wk = cleanKey(prop.NAME_3);
           var dk = cleanKey(prop.NAME_2);
           if (!byWard[wk]) byWard[wk] = [];
@@ -151,7 +158,6 @@
             var strong = document.createElement('strong');
             strong.textContent = it.label;
             txt.appendChild(strong);
-
             if (it.sub) {
               var sub = document.createElement('span');
               sub.className = 'legend-sub';
@@ -175,105 +181,76 @@
       }
 
       (async function () {
-        try {
-          if (typeof L === 'undefined') {
-            infoEl.textContent = 'Không tải được thư viện Leaflet.';
-            return;
+        if (typeof L === 'undefined') {
+          showErr('Không tải được Leaflet.');
+          return;
+        }
+        var map = L.map('map', { preferCanvas: true }).setView([10.0452, 105.7469], 10);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 18,
+          attribution: '&copy; OpenStreetMap'
+        }).addTo(map);
+
+        var params = new URLSearchParams(window.location.search);
+        var scope = (params.get('scope') || 'ward').toLowerCase();
+        var newProv = params.get('newProv') || '';
+        var newWard = params.get('newWard') || '';
+        var code = params.get('code') || '';
+
+        infoEl.textContent = 'Đang tải dữ liệu đối chiếu...';
+        var results = await Promise.all([
+          fetchJsonCached('./new-to-old.json'),
+          fetchJsonCached('./prov-index.json').catch(function () { return {}; })
+        ]);
+        var mapping = results[0] || {};
+        var provIndex = results[1] || {};
+
+        var provLookup = Object.keys(provIndex).map(function (k) {
+          return { key: cleanProv(k), file: provIndex[k] };
+        });
+
+        function getGeoUrl(provName) {
+          var target = cleanProv(provName);
+          for (var i = 0; i < provLookup.length; i++) {
+            var k = provLookup[i].key;
+            if (k === target || (k && target && (target.indexOf(k) >= 0 || k.indexOf(target) >= 0))) {
+              return './geojson/' + provLookup[i].file;
+            }
           }
-          var map = L.map('map', { preferCanvas: true }).setView([10.0452, 105.7469], 10);
-          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            maxZoom: 18,
-            attribution: '&copy; OpenStreetMap'
-          }).addTo(map);
+          return './geojson/' + (target || 'unknown') + '.geojson';
+        }
 
-          var params = new URLSearchParams(window.location.search);
-          var scope = (params.get('scope') || 'ward').toLowerCase();
-          var newProv = params.get('newProv') || '';
-          var newWard = params.get('newWard') || '';
-          var code = params.get('code') || '';
+        var boundsGroup = L.featureGroup().addTo(map);
+        var legendItems = [];
 
-          infoEl.textContent = 'Đang tải dữ liệu đối chiếu...';
-          var mapPromise = fetchJsonCached('./new-to-old.json');
-          var idxPromise = fetchJsonCached('./prov-index.json').catch(function () { return {}; });
-          var results = await Promise.all([mapPromise, idxPromise]);
-          var mapping = results[0];
-          var provIndex = results[1] || {};
-
-          var provLookup = [];
-          Object.keys(provIndex).forEach(function (k) {
-            provLookup.push({ key: cleanProv(k), file: provIndex[k] });
-          });
-
-          function getGeoUrl(provName) {
-            var target = cleanProv(provName);
-            for (var i = 0; i < provLookup.length; i++) {
-              var k = provLookup[i].key;
-              if (k === target || (k && target && (target.indexOf(k) >= 0 || k.indexOf(target) >= 0))) {
-                return './geojson/' + provLookup[i].file;
-              }
+        if (scope === 'prov') {
+          var pInfo = mapping.provinces ? mapping.provinces[normLower(newProv)] : null;
+          if (!pInfo && newProv && mapping.provinces) {
+            var tProv = cleanProv(newProv);
+            var pKeys = Object.keys(mapping.provinces);
+            for (var pk = 0; pk < pKeys.length; pk++) {
+              var cand = mapping.provinces[pKeys[pk]];
+              if (cleanProv(cand.prov) === tProv) { pInfo = cand; break; }
             }
-            return './geojson/' + (target || 'unknown') + '.geojson';
           }
-
-          var boundsGroup = L.featureGroup().addTo(map);
-          var legendItems = [];
-
-          if (scope === 'prov') {
-            var pInfo = mapping.provinces ? mapping.provinces[normLower(newProv)] : null;
-            if (!pInfo && newProv && mapping.provinces) {
-              var tProv = cleanProv(newProv);
-              var pKeys = Object.keys(mapping.provinces);
-              for (var pk = 0; pk < pKeys.length; pk++) {
-                var cand = mapping.provinces[pKeys[pk]];
-                if (cleanProv(cand.prov) === tProv) { pInfo = cand; break; }
-              }
-            }
-            if (!pInfo) {
-              infoEl.textContent = 'Không tìm thấy tỉnh/TP mới: ' + newProv;
-              return;
-            }
-
-            infoEl.textContent = 'Đang tải ' + pInfo.oldProvs.length + ' tỉnh/TP cũ cho ' + pInfo.prov + '...';
-            var loaded = await Promise.all(pInfo.oldProvs.map(function (oldPName) {
-              return fetchJsonCached(getGeoUrl(oldPName))
-                .then(function (data) { return { name: oldPName, data: data }; })
-                .catch(function () { return null; });
-            }));
-
-            for (var p = 0; p < loaded.length; p++) {
-              var item = loaded[p];
-              if (!item || !item.data) continue;
-              var pColor = PALETTE[p % PALETTE.length];
-              var layerP = L.geoJSON(item.data, {
-                style: { color: pColor, weight: 1.5, fillColor: pColor, fillOpacity: 0.22 },
-                onEachFeature: function (f, l) {
-                  var pr = f.properties || {};
-                  l.bindPopup('<b>Cũ: ' + (pr.NAME_3 || '') + '</b><br>' + (pr.NAME_2 || '') + ', ' + (pr.NAME_1 || item.name) + '<br><span style="color:#1d4ed8;"><b>→ Mới:</b> ' + pInfo.prov + '</span>');
-                }
-              }).addTo(boundsGroup);
-              legendItems.push({ color: pColor, label: item.name, sub: 'Tỉnh/TP cũ', layer: layerP });
-            }
-
-            if (boundsGroup.getLayers().length) {
-              map.fitBounds(boundsGroup.getBounds(), { padding: [24, 24] });
-              infoEl.textContent = 'Mới: ' + pInfo.prov + ' (' + legendItems.length + ' tỉnh/TP cũ)';
-            } else {
-              infoEl.textContent = 'Không tải được ranh giới cũ cho ' + pInfo.prov;
-            }
-            renderLegend('Các tỉnh/TP cũ → ' + pInfo.prov, legendItems, map);
+          if (!pInfo) {
+            infoEl.textContent = 'Không tìm thấy tỉnh/TP mới: ' + newProv;
             return;
           }
 
-          var wInfo = null;
-          if (code && mapping.wards && mapping.wards['code:' + code]) {
-            wInfo = mapping.wards['code:' + code];
-          } else if (mapping.wards) {
-            wInfo = mapping.wards['name:' + normLower(newProv) + '|' + normLower(newWard)];
-          }
-          if (!wInfo) {
-            infoEl.textContent = 'Chưa khớp xã/phường mới: ' + (newWard || code);
-            return;
-          }
+          infoEl.textContent = 'Đang tải ' + pInfo.oldProvs.length + ' tỉnh/TP cũ...';
+          var loaded = await Promise.all(pInfo.oldProvs.map(function (oldPName) {
+            return fetchJsonCached(getGeoUrl(oldPName))
+              .then(function (data) { return { name: oldPName, data: data }; })
+              .catch(function () { return null; });
+          }));
 
-          infoEl.textContent = 'Đang tải ranh giới cũ cho ' + wInfo.name + '...';
-          var geoEntries = await Promise.all(wInfo
+          for (var p = 0; p < loaded.length; p++) {
+            var item = loaded[p];
+            if (!item || !item.data) continue;
+            var pColor = PALETTE[p % PALETTE.length];
+            var layerP = L.geoJSON(item.data, {
+              style: { color: pColor, weight: 1.5, fillColor: pColor, fillOpacity: 0.22 },
+              onEachFeature: function (f, l) {
+                var pr = f.properties || {};
+                l.bindPopup('<b>Cũ: ' + (pr.NAME_3 || '') + '</b><br>' + (pr.NAME_2 || '') + ', '
