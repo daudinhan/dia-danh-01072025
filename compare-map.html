@@ -33,7 +33,7 @@
   </style>
 </head>
 <body>
-  <div id="info" class="info-box">Đang tải bản đồ...</div>
+  <div id="info" class="info-box">Khởi tạo bản đồ...</div>
   <div id="legend" class="legend-box" style="display:none;"></div>
   <div id="map"></div>
 
@@ -44,11 +44,18 @@
       var legendEl = document.getElementById('legend');
 
       function showErr(msg) {
+        console.error('[compare-map]', msg);
+        infoEl.style.background = '#fef2f2';
+        infoEl.style.color = '#991b1b';
         infoEl.textContent = 'Lỗi: ' + msg;
       }
-      window.onerror = function (msg) { showErr(msg); };
+
+      window.onerror = function (msg, src, line, col, err) {
+        showErr((err && err.message) || msg || 'Lỗi JS');
+      };
       window.addEventListener('unhandledrejection', function (e) {
-        showErr(e && e.reason ? (e.reason.message || e.reason) : 'Promise lỗi');
+        var r = e && e.reason;
+        showErr((r && r.message) || String(r || 'Promise lỗi'));
       });
 
       var PALETTE = [
@@ -93,27 +100,20 @@
         return String(str || '').trim().toLowerCase();
       }
 
-      function fetchJsonCached(url, timeoutMs) {
-        timeoutMs = timeoutMs || 15000;
+      function fetchJsonCached(url) {
         if (jsonCache[url]) return Promise.resolve(jsonCache[url]);
         if (inflight[url]) return inflight[url];
-
-        var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs) : null;
-
-        inflight[url] = fetch(url, ctrl ? { signal: ctrl.signal } : undefined)
+        inflight[url] = fetch(url)
           .then(function (res) {
             if (!res.ok) throw new Error('HTTP ' + res.status + ' (' + url + ')');
             return res.json();
           })
           .then(function (data) {
-            if (timer) clearTimeout(timer);
             jsonCache[url] = data;
             delete inflight[url];
             return data;
           })
           .catch(function (err) {
-            if (timer) clearTimeout(timer);
             delete inflight[url];
             throw err;
           });
@@ -180,9 +180,9 @@
         legendEl.appendChild(frag);
       }
 
-      (async function () {
+      async function main() {
         if (typeof L === 'undefined') {
-          showErr('Không tải được Leaflet.');
+          showErr('Không tải được thư viện Leaflet.');
           return;
         }
         var map = L.map('map', { preferCanvas: true }).setView([10.0452, 105.7469], 10);
@@ -197,7 +197,7 @@
         var newWard = params.get('newWard') || '';
         var code = params.get('code') || '';
 
-        infoEl.textContent = 'Đang tải dữ liệu đối chiếu...';
+        infoEl.textContent = 'Đang tải new-to-old.json & prov-index.json...';
         var results = await Promise.all([
           fetchJsonCached('./new-to-old.json'),
           fetchJsonCached('./prov-index.json').catch(function () { return {}; })
@@ -234,23 +234,28 @@
             }
           }
           if (!pInfo) {
-            infoEl.textContent = 'Không tìm thấy tỉnh/TP mới: ' + newProv;
+            showErr('Không tìm thấy tỉnh/TP mới: ' + newProv);
             return;
           }
 
           infoEl.textContent = 'Đang tải ' + pInfo.oldProvs.length + ' tỉnh/TP cũ...';
-          var loaded = await Promise.all(pInfo.oldProvs.map(function (oldPName) {
-            return fetchJsonCached(getGeoUrl(oldPName))
-              .then(function (data) { return { name: oldPName, data: data }; })
-              .catch(function () { return null; });
+          var loaded = await Promise.allSettled(pInfo.oldProvs.map(function (oldPName) {
+            return fetchJsonCached(getGeoUrl(oldPName)).then(function (data) {
+              return { name: oldPName, data: data };
+            });
           }));
 
+          var failed = [];
           for (var p = 0; p < loaded.length; p++) {
-            var item = loaded[p];
-            if (!item || !item.data) continue;
+            var st = loaded[p];
+            if (st.status !== 'fulfilled' || !st.value || !st.value.data) {
+              failed.push(pInfo.oldProvs[p]);
+              continue;
+            }
+            var item = st.value;
             var pColor = PALETTE[p % PALETTE.length];
             var layerP = L.geoJSON(item.data, {
               style: { color: pColor, weight: 1.5, fillColor: pColor, fillOpacity: 0.22 },
               onEachFeature: function (f, l) {
                 var pr = f.properties || {};
-                l.bindPopup('<b>Cũ: ' + (pr.NAME_3 || '') + '</b><br>' + (pr.NAME_2 || '') + ', '
+                l.bindPopup('<b>Cũ: ' + (pr.NAME_3 || '') + '</b><br>' + (pr.NAME_2 || '') + ', ' + (pr.NAME_1 || item.name) + '<br><span style="color:#1d4ed8;"><b>→ Mới:</b> ' + pInfo.prov + '</span>');
