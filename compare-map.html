@@ -132,3 +132,137 @@
 
         var provIndex = {};
         try {
+          var resIdx = await fetch('./prov-index.json', { cache: 'no-store' });
+          if (resIdx.ok) provIndex = await resIdx.json();
+        } catch (e) {}
+
+        function getGeoUrl(provName) {
+          var target = cleanProv(provName);
+          var keys = Object.keys(provIndex);
+          for (var i = 0; i < keys.length; i++) {
+            var k = cleanProv(keys[i]);
+            if (k === target || (k && target && (target.indexOf(k) >= 0 || k.indexOf(target) >= 0))) {
+              return './geojson/' + provIndex[keys[i]];
+            }
+          }
+          return './geojson/' + (target || 'unknown') + '.geojson';
+        }
+
+        var boundsGroup = L.featureGroup().addTo(map);
+        var legendItems = [];
+
+        if (scope === 'prov') {
+          var pInfo = mapping.provinces ? mapping.provinces[normLower(newProv)] : null;
+          if (!pInfo && newProv && mapping.provinces) {
+            var tProv = cleanProv(newProv);
+            var pKeys = Object.keys(mapping.provinces);
+            for (var pk = 0; pk < pKeys.length; pk++) {
+              var cand = mapping.provinces[pKeys[pk]];
+              if (cleanProv(cand.prov) === tProv) { pInfo = cand; break; }
+            }
+          }
+          if (!pInfo) {
+            infoEl.textContent = 'Không tìm thấy tỉnh/TP mới: ' + newProv;
+            return;
+          }
+
+          infoEl.textContent = 'Đang tải ' + pInfo.oldProvs.length + ' tỉnh/TP cũ cho ' + pInfo.prov + '...';
+          for (var p = 0; p < pInfo.oldProvs.length; p++) {
+            var oldPName = pInfo.oldProvs[p];
+            var pColor = PALETTE[p % PALETTE.length];
+            try {
+              var pUrl = getGeoUrl(oldPName);
+              var rP = await fetch(pUrl, { cache: 'no-store' });
+              if (!rP.ok) continue;
+              var dataP = await rP.json();
+              var layerP = L.geoJSON(dataP, {
+                style: { color: pColor, weight: 1.5, fillColor: pColor, fillOpacity: 0.22 },
+                onEachFeature: function (f, l) {
+                  var pr = f.properties || {};
+                  l.bindPopup('<b>Cũ: ' + (pr.NAME_3 || '') + '</b><br>' + (pr.NAME_2 || '') + ', ' + (pr.NAME_1 || oldPName) + '<br><span style="color:#1d4ed8;"><b>→ Mới:</b> ' + pInfo.prov + '</span>');
+                }
+              }).addTo(boundsGroup);
+              legendItems.push({ color: pColor, label: oldPName, sub: 'Tỉnh/TP cũ', layer: layerP });
+            } catch (e) {}
+          }
+
+          if (boundsGroup.getLayers().length) {
+            map.fitBounds(boundsGroup.getBounds(), { padding: [24, 24] });
+            infoEl.textContent = 'Mới: ' + pInfo.prov + ' (' + legendItems.length + ' tỉnh/TP cũ)';
+          } else {
+            infoEl.textContent = 'Không tải được ranh giới cũ cho ' + pInfo.prov;
+          }
+          renderLegend('Các tỉnh/TP cũ → ' + pInfo.prov, legendItems, map);
+          return;
+        }
+
+        // scope === 'ward'
+        var wInfo = null;
+        if (code && mapping.wards && mapping.wards['code:' + code]) {
+          wInfo = mapping.wards['code:' + code];
+        } else if (mapping.wards) {
+          wInfo = mapping.wards['name:' + normLower(newProv) + '|' + normLower(newWard)];
+        }
+        if (!wInfo) {
+          infoEl.textContent = 'Chưa khớp xã/phường mới: ' + (newWard || code);
+          return;
+        }
+
+        infoEl.textContent = 'Đang tải ranh giới cũ cho ' + wInfo.name + '...';
+        var geoCache = {};
+        for (var g = 0; g < wInfo.oldProvs.length; g++) {
+          var op = wInfo.oldProvs[g];
+          try {
+            var u = getGeoUrl(op);
+            var rg = await fetch(u, { cache: 'no-store' });
+            if (rg.ok) geoCache[op] = await rg.json();
+          } catch (e) {}
+        }
+
+        for (var w = 0; w < wInfo.olds.length; w++) {
+          var o = wInfo.olds[w];
+          var d = geoCache[o.prov];
+          if (!d || !d.features) continue;
+          var nDist = cleanKey(o.dist);
+          var nWard = cleanKey(o.ward);
+          var matched = [];
+          for (var fIdx = 0; fIdx < d.features.length; fIdx++) {
+            var feat = d.features[fIdx];
+            var prop = feat.properties || {};
+            var okD = !nDist || cleanKey(prop.NAME_2).indexOf(nDist) >= 0 || nDist.indexOf(cleanKey(prop.NAME_2)) >= 0;
+            var okW = cleanKey(prop.NAME_3) === nWard;
+            if (okD && okW) matched.push(feat);
+          }
+          if (!matched.length) continue;
+          var wColor = PALETTE[w % PALETTE.length];
+          var wLayer = L.geoJSON({ type: 'FeatureCollection', features: matched }, {
+            style: { color: wColor, weight: 2.5, fillColor: wColor, fillOpacity: 0.34 },
+            onEachFeature: (function (item) {
+              return function (f, l) {
+                l.bindPopup('<b>Cũ: ' + item.ward + '</b><br>' + item.dist + ', ' + item.prov + (item.form ? '<br><i>(' + item.form + ')</i>' : '') + '<br><span style="color:#1d4ed8;"><b>→ Mới:</b> ' + wInfo.name + ', ' + wInfo.prov + '</span>');
+              };
+            })(o)
+          }).addTo(boundsGroup);
+
+          legendItems.push({
+            color: wColor,
+            label: o.ward,
+            sub: o.dist + ', ' + o.prov + (o.form ? ' • ' + o.form : ''),
+            layer: wLayer
+          });
+        }
+
+        if (boundsGroup.getLayers().length) {
+          map.fitBounds(boundsGroup.getBounds(), { padding: [36, 36] });
+          infoEl.textContent = 'Mới: ' + wInfo.name + ' — ' + wInfo.prov + ' (' + legendItems.length + '/' + wInfo.olds.length + ' mảnh cũ)';
+        } else {
+          infoEl.textContent = 'Mới: ' + wInfo.name + ' (' + wInfo.olds.length + ' mảnh cũ) — chưa khớp đa giác.';
+        }
+        renderLegend('Các mảnh cũ → ' + wInfo.name + ' (' + wInfo.olds.length + ')', legendItems, map);
+      } catch (err) {
+        infoEl.textContent = 'Lỗi: ' + (err && err.message ? err.message : err);
+      }
+    })();
+  </script>
+</body>
+</html>
