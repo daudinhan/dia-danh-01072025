@@ -1,66 +1,582 @@
 <!DOCTYPE html>
 <html lang="vi">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bản đồ Ranh giới Cũ (Trước 01/07/2025)</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <meta charset="UTF-8">
+  <title>Tra cứu Địa danh</title>
   <style>
-    body, html, #map { margin: 0; padding: 0; height: 100%; font-family: system-ui, sans-serif; }
-    .info-box {
-      position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
-      z-index: 1000; background: #fff; padding: 8px 14px; border-radius: 8px;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.25); font-size: 14px; max-width: 92%; text-align: center;
-      color: #0f172a; font-weight: 700;
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #1f2937;
+      --primary: #1d4ed8;
+      --primary-dark: #1e40af;
+      --border: #cbd5e1;
+      --badge-old: #fef3c7;
+      --badge-old-text: #78350f;
+      --badge-new: #dbeafe;
+      --badge-new-text: #1e3a8a;
+      --ok: #14532d;
     }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 18px;
+      line-height: 1.5;
+    }
+    .container { max-width: 840px; margin: 0 auto; }
+    h1 { font-size: 24px; margin: 0 0 14px; color: var(--text); font-weight: 800; }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 14px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+    }
+    .mode-switch {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .mode-btn {
+      padding: 12px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #f8fafc;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 18px;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary-dark);
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+    @media (min-width: 640px) {
+      .controls { grid-template-columns: 260px 1fr; }
+    }
+    input, select {
+      width: 100%;
+      padding: 13px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 18px;
+      color: var(--text);
+      background: #fff;
+    }
+    input:focus, select:focus {
+      outline: 2px solid var(--primary);
+      border-color: var(--primary);
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 12px;
+      font-size: 16px;
+      color: var(--text);
+    }
+    .toggle-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      user-select: none;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .toggle-group input {
+      width: 20px;
+      height: 20px;
+      margin: 0;
+      flex-shrink: 0;
+    }
+    .toggle-group input:disabled { cursor: not-allowed; }
+    .toggle-group:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 15px;
+      margin-bottom: 12px;
+    }
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .card-row {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      flex: 1;
+    }
+    .copy-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+    @media (min-width: 520px) {
+      .copy-actions { flex-direction: row; }
+    }
+    .copy-btn {
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: #f8fafc;
+      color: var(--text);
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .copy-btn:hover { background: #eef2ff; border-color: var(--primary); }
+    .copy-btn.copied {
+      background: #dcfce7;
+      border-color: var(--ok);
+      color: var(--ok);
+    }
+    .label {
+      display: inline-block;
+      font-size: 14px;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 5px;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    .old-badge { background: var(--badge-old); color: var(--badge-old-text); }
+    .new-badge { background: var(--badge-new); color: var(--badge-new-text); }
+    .name-main { font-size: 20px; font-weight: 800; color: var(--text); }
+    .sub-info { font-size: 16px; color: var(--text); font-weight: 500; }
+    .map-link-text {
+      color: var(--primary-dark);
+      text-decoration: underline;
+      text-decoration-thickness: 1.5px;
+      text-underline-offset: 3px;
+    }
+    .map-link-text:hover { color: var(--primary); }
+    .old-list {
+      margin: 6px 0 0;
+      padding-left: 20px;
+      font-size: 17px;
+      color: var(--text);
+    }
+    .old-list li { margin-bottom: 6px; }
+    .meta {
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px dashed var(--border);
+      font-size: 15px;
+      color: var(--text);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+    }
+    .empty {
+      text-align: center;
+      color: var(--text);
+      font-size: 17px;
+      padding: 28px 12px;
+      background: var(--card);
+      border-radius: 10px;
+      border: 1px dashed var(--border);
+    }
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-size: 16px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      z-index: 999;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   </style>
 </head>
 <body>
-  <div id="info" class="info-box">Đang tải dữ liệu ranh giới cũ...</div>
-  <div id="map"></div>
+  <div class="container">
+    <h1>Tra cứu Địa danh (01-07-2025)</h1>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <div class="panel">
+      <div class="mode-switch">
+        <button id="btnOldToNew" class="mode-btn active" onclick="setMode('old')">Cũ → Mới</button>
+        <button id="btnNewToOld" class="mode-btn" onclick="setMode('new')">Mới → Cũ</button>
+      </div>
+
+      <div class="controls">
+        <select id="provinceFilter" onchange="runSearch()">
+          <option value="">Tất cả Tỉnh/TP</option>
+        </select>
+        <input id="searchInput" type="text" placeholder="Nhập tên xã/phường, quận/huyện cũ..." oninput="runSearch()">
+      </div>
+
+      <div class="toolbar">
+        <span id="statusText">Đang tải dữ liệu...</span>
+        <label class="toggle-group" title="Gộp các xã/phường cũ theo từng đơn vị mới khi ở chế độ Mới → Cũ">
+          <input id="groupToggle" type="checkbox" checked disabled onchange="runSearch()">
+          <span>Gom nhóm (Mới → Cũ)</span>
+        </label>
+      </div>
+    </div>
+
+    <div id="results"></div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
   <script>
-    const params = new URLSearchParams(window.location.search);
-    const prov = params.get('prov') || '';
-    const dist = params.get('dist') || '';
-    const ward = params.get('ward') || '';
-    const levelParam = (params.get('level') || '').toLowerCase();
-    const viewLevel = (levelParam === 'district' || (!ward && dist)) ? 'district' : 'ward';
+    let rawData = [];
+    let mode = 'old';
+    let searchIndex = [];
+    let toastTimer = null;
 
-    const normalize = s => (s || '')
-      .toLowerCase()
-      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-      .replace(/đ/g, 'd')
-      .replace(/\b(tinh|thanh pho|tp|quan|huyen|thi xa|phuong|xa|thi tran)\b\.?/g, '')
-      .replace(/[^a-z0-9]/g, '');
+    const OLD_MAP_BASE_URL = 'https://daudinhan.github.io/dia-danh-01072025/old-map.html';
 
-    const stripDiacritics = s => (s || '')
-      .toLowerCase()
-      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-      .replace(/đ/g, 'd')
-      .replace(/\b(tinh|thanh pho|tp)\b\.?/g, '')
-      .replace(/[^a-z0-9]/g, '');
+    function buildOldMapUrl(prov, dist, ward, level = 'ward') {
+      const q = new URLSearchParams({
+        level: level,
+        prov: prov || '',
+        dist: dist || '',
+        ward: ward || ''
+      });
+      return `${OLD_MAP_BASE_URL}?${q.toString()}`;
+    }
 
-    const map = L.map('map').setView([10.7769, 106.7009], 10);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 18,
-      attribution: '&copy; OpenStreetMap'
-    }).addTo(map);
+    function renderOldSubHtml(dist, prov, form) {
+      const parts = [];
+      if (dist) {
+        const distHref = escapeAttr(buildOldMapUrl(prov, dist, '', 'district'));
+        parts.push(`<a href="${distHref}" target="_blank" rel="noopener" class="map-link-text" title="Mở ranh giới quận/huyện cũ">${escapeAttr(dist)}</a>`);
+      }
+      if (prov) {
+        parts.push(escapeAttr(prov));
+      }
+      let out = parts.join(', ');
+      if (form) out += ` — ${escapeAttr(form)}`;
+      return out;
+    }
 
-    const infoEl = document.getElementById('info');
+    const ABBREVIATIONS = {
+      'tp': 'thanh pho',
+      'tt': 'thi tran',
+      'tx': 'thi xa',
+      'p': 'phuong',
+      'x': 'xa',
+      'q': 'quan',
+      'h': 'huyen',
+      't': 'tinh',
+      'tphcm': 'thanh pho ho chi minh',
+      'hcm': 'ho chi minh',
+      'sg': 'ho chi minh',
+      'brvt': 'ba ria vung tau',
+      'hn': 'ha noi',
+      'hp': 'hai phong',
+      'dn': 'da nang',
+      'ct': 'can tho'
+    };
 
-    async function resolveGeojsonFile(provText) {
-      const target = stripDiacritics(provText);
-      try {
-        const res = await fetch('./prov-index.json', { cache: 'no-store' });
-        if (res.ok) {
-          const idx = await res.json();
-          for (const [name1, fileName] of Object.entries(idx)) {
-            if (stripDiacritics(name1) === target || target.includes(stripDiacritics(name1))) {
-              return `./geojson/${fileName}`;
-            }
-          }
+    function normalize(str) {
+      let s = (str || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd');
+
+      s = s.replace(/[-_.,/]+/g, ' ');
+      s = s.replace(/\bbr\s+vt\b/g, 'brvt');
+
+      return s
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(word => ABBREVIATIONS[word] || word)
+        .join(' ');
+    }
+
+    function escapeAttr(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function getMapsHref(url, fallbackQuery) {
+      if (url && /^https?:\/\//i.test(url)) return url;
+      const clean = String(fallbackQuery || '')
+        .replace(/^(Thành phố|Tỉnh|Xã|Phường|Thị trấn|Đặc khu)\s+/i, '')
+        .trim();
+      return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(clean);
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+    }
+
+    function copyText(btn, text, label) {
+      const done = () => {
+        const orig = btn.textContent;
+        btn.textContent = 'Đã chép';
+        btn.classList.add('copied');
+        showToast('Đã chép: ' + (label || text));
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove('copied');
+        }, 1400);
+      };
+
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+      } else {
+        fallbackCopy(text, done);
+      }
+    }
+
+    function fallbackCopy(text, done) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      done();
+    }
+
+    function setMode(newMode) {
+      mode = newMode;
+      document.getElementById('btnOldToNew').classList.toggle('active', mode === 'old');
+      document.getElementById('btnNewToOld').classList.toggle('active', mode === 'new');
+      document.getElementById('groupToggle').disabled = mode !== 'new';
+      document.getElementById('searchInput').placeholder =
+        mode === 'old'
+          ? 'Nhập tên xã/phường, quận/huyện cũ...'
+          : 'Nhập tên xã/phường mới hoặc mã phường/xã...';
+      populateProvinces();
+      runSearch();
+    }
+
+    function getProvincePriority(name) {
+      const n = normalize(name);
+      if (n.includes('ha noi')) return 0;
+      if (n.includes('ho chi minh')) return 1;
+      return 2;
+    }
+
+    function populateProvinces() {
+      const sel = document.getElementById('provinceFilter');
+      const idx = mode === 'old' ? 2 : 3;
+      const current = sel.value;
+      const set = new Set();
+      for (const r of rawData) if (r[idx]) set.add(r[idx]);
+      const sorted = Array.from(set).sort((a, b) => {
+        const pa = getProvincePriority(a);
+        const pb = getProvincePriority(b);
+        if (pa !== pb) return pa - pb;
+        return a.localeCompare(b, 'vi');
+      });
+      sel.innerHTML = '<option value="">Tất cả Tỉnh/TP (' + sorted.length + ')</option>' +
+        sorted.map(p => `<option value="${escapeAttr(p)}">${escapeAttr(p)}</option>`).join('');
+      if (set.has(current)) sel.value = current;
+    }
+
+    function runSearch() {
+      const q = normalize(document.getElementById('searchInput').value);
+      const tokens = q ? q.split(' ').filter(Boolean) : [];
+      const prov = document.getElementById('provinceFilter').value;
+      const isGrouped = mode === 'new' && document.getElementById('groupToggle').checked;
+      const box = document.getElementById('results');
+      const status = document.getElementById('statusText');
+
+      if (!rawData.length) return;
+
+      const provIdx = mode === 'old' ? 2 : 3;
+      const matches = [];
+
+      for (let i = 0; i < rawData.length; i++) {
+        const r = rawData[i];
+        if (prov && r[provIdx] !== prov) continue;
+        if (tokens.length) {
+          const hay = mode === 'old' ? searchIndex[i].old : searchIndex[i].new;
+          if (!tokens.every(t => hay.includes(t))) continue;
         }
-      } catch (_) {}
-      return `./geojson/${target || 'unknown'}.geojson`;
+        matches.push(r);
+      }
+
+      if (!tokens.length && !prov) {
+        status.textContent = `Sẵn sàng (${rawData.length.toLocaleString('vi-VN')} dòng). Hãy nhập tên hoặc chọn Tỉnh/TP.`;
+        box.innerHTML = '';
+        return;
+      }
+
+      if (!matches.length) {
+        status.textContent = '0 kết quả.';
+        box.innerHTML = '<div class="empty">Không tìm thấy địa danh phù hợp.</div>';
+        return;
+      }
+
+      if (isGrouped) {
+        const groups = new Map();
+        for (const r of matches) {
+          const key = r[6] ? `code:${r[6]}` : `name:${r[4]}|${r[3]}`;
+          if (!groups.has(key)) {
+            groups.set(key, {
+              newName: r[4],
+              newProv: r[3],
+              type: r[5],
+              code: r[6],
+              area: r[8],
+              provUrl: r[9] || '',
+              wardUrl: r[10] || '',
+              olds: []
+            });
+          } else {
+            const g = groups.get(key);
+            if (!g.provUrl && r[9]) g.provUrl = r[9];
+            if (!g.wardUrl && r[10]) g.wardUrl = r[10];
+          }
+          groups.get(key).olds.push({
+            name: r[0],
+            dist: r[1],
+            prov: r[2],
+            form: r[7]
+          });
+        }
+
+        const list = Array.from(groups.values()).slice(0, 100);
+        status.textContent = `Hiển thị ${list.length}${groups.size > 100 ? '+' : ''} nhóm mới (từ ${matches.length} dòng).`;
+
+        box.innerHTML = list.map(g => {
+          const newFull = `${g.newName}, ${g.newProv}`;
+          const oldNamesOnly = Array.from(new Set(g.olds.map(o => o.name))).join('; ');
+          const oldFullList = g.olds.map(o => {
+            const oldHref = escapeAttr(buildOldMapUrl(o.prov, o.dist, o.name, 'ward'));
+            return `<li><a href="${oldHref}" target="_blank" rel="noopener" class="map-link-text" title="Mở ranh giới xã/phường cũ"><strong>${escapeAttr(o.name)}</strong></a> <span class="sub-info">(${renderOldSubHtml(o.dist, o.prov, o.form)})</span></li>`;
+          }).join('');
+
+          const provHref = escapeAttr(getMapsHref(g.provUrl, g.newProv));
+          const wardHref = escapeAttr(getMapsHref(g.wardUrl, `${g.newName}, ${g.newProv}`));
+
+          return `
+            <div class="card">
+              <div class="card-top">
+                <div class="card-row">
+                  <div>
+                    <span class="label new-badge">MỚI</span>
+                    <a href="${wardHref}" target="_blank" rel="noopener" class="name-main map-link-text" title="Mở bản đồ Google Maps">${escapeAttr(g.newName)}</a>
+                    <div class="sub-info"><a href="${provHref}" target="_blank" rel="noopener" class="map-link-text" title="Mở bản đồ Google Maps">${escapeAttr(g.newProv)}</a></div>
+                  </div>
+                  <div>
+                    <span class="label old-badge">CŨ (${g.olds.length})</span>
+                    <ul class="old-list">${oldFullList}</ul>
+                  </div>
+                </div>
+                <div class="copy-actions">
+                  <button class="copy-btn" data-copy="${escapeAttr(newFull)}" data-label="${escapeAttr(g.newName)}" onclick="copyText(this, this.dataset.copy, this.dataset.label)">Chép mới</button>
+                  <button class="copy-btn" data-copy="${escapeAttr(oldNamesOnly)}" data-label="DS xã cũ" onclick="copyText(this, this.dataset.copy, this.dataset.label)">Chép cũ</button>
+                </div>
+              </div>
+              <div class="meta">
+                ${g.type ? `<span><strong>Loại:</strong> ${escapeAttr(g.type)}</span>` : ''}
+                ${g.code ? `<span><strong>Mã mới:</strong> ${escapeAttr(g.code)}</span>` : ''}
+                ${g.area ? `<span><strong>Diện tích:</strong> ${escapeAttr(g.area)} km²</span>` : ''}
+              </div>
+            </div>`;
+        }).join('');
+        return;
+      }
+
+      const slice = matches.slice(0, 100);
+      status.textContent = `Hiển thị ${slice.length}${matches.length > 100 ? '+' : ''} kết quả.`;
+
+      box.innerHTML = slice.map(r => {
+        const oldFull = `${r[0]}, ${[r[1], r[2]].filter(Boolean).join(', ')}`;
+        const newFull = `${r[4]}, ${r[3]}`;
+        const primaryCopy = mode === 'old' ? newFull : oldFull;
+        const primaryLabel = mode === 'old' ? r[4] : r[0];
+
+        const provHref = escapeAttr(getMapsHref(r[9], r[3]));
+        const wardHref = escapeAttr(getMapsHref(r[10], `${r[4]}, ${r[3]}`));
+        const oldHref = escapeAttr(buildOldMapUrl(r[2], r[1], r[0], 'ward'));
+
+        const oldBlock = `
+          <div>
+            <span class="label old-badge">CŨ</span>
+            <a href="${oldHref}" target="_blank" rel="noopener" class="name-main map-link-text" title="Mở ranh giới xã/phường cũ">${escapeAttr(r[0])}</a>
+            <div class="sub-info">${renderOldSubHtml(r[1], r[2], '')}</div>
+          </div>`;
+        const newBlock = `
+          <div>
+            <span class="label new-badge">MỚI</span>
+            <a href="${wardHref}" target="_blank" rel="noopener" class="name-main map-link-text" title="Mở bản đồ Google Maps">${escapeAttr(r[4])}</a>
+            <div class="sub-info"><a href="${provHref}" target="_blank" rel="noopener" class="map-link-text" title="Mở bản đồ Google Maps">${escapeAttr(r[3])}</a></div>
+          </div>`;
+
+        return `
+          <div class="card">
+            <div class="card-top">
+              <div class="card-row">
+                ${mode === 'old' ? oldBlock + newBlock : newBlock + oldBlock}
+              </div>
+              <div class="copy-actions">
+                <button class="copy-btn" data-copy="${escapeAttr(primaryCopy)}" data-label="${escapeAttr(primaryLabel)}" onclick="copyText(this, this.dataset.copy, this.dataset.label)">Chép ${mode === 'old' ? 'mới' : 'cũ'}</button>
+                <button class="copy-btn" data-copy="${escapeAttr(`${oldFull} → ${newFull}`)}" data-label="Cặp địa danh" onclick="copyText(this, this.dataset.copy, this.dataset.label)">Chép cặp</button>
+              </div>
+            </div>
+            <div class="meta">
+              ${r[5] ? `<span><strong>Loại:</strong> ${escapeAttr(r[5])}</span>` : ''}
+              ${r[6] ? `<span><strong>Mã mới:</strong> ${escapeAttr(r[6])}</span>` : ''}
+              ${r[7] ? `<span><strong>Hình thức:</strong> ${escapeAttr(r[7])}</span>` : ''}
+              ${r[8] ? `<span><strong>Diện tích:</strong> ${escapeAttr(r[8])} km²</span>` : ''}
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    google.script.run
+      .withSuccessHandler(data => {
+        rawData = data || [];
+        searchIndex = rawData.map(r => ({
+          old: normalize(`${r[0]} ${r[1]} ${r[2]}`),
+          new: normalize(`${r[4]} ${r[3]} ${r[6]}`)
+        }));
+        populateProvinces();
+        document.getElementById('statusText').textContent =
+          `Đã tải ${rawData.length.toLocaleString('vi-VN')} dòng. Nhập tên để tra cứu.`;
+      })
+      .withFailureHandler(err => {
+        document.getElementById('statusText').textContent = 'Lỗi tải dữ liệu: ' + err.message;
+      })
+      .getAllData();
+  </script>
+</body>
+</html>
