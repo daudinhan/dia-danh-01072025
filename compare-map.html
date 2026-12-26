@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>So sánh Ranh giới Cũ ↔ Mới (01/07/2025)</title>
+  <title>So sánh Ranh giới Cũ - Mới (01/07/2025)</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
     html, body, #map { margin: 0; padding: 0; height: 100%; font-family: system-ui, -apple-system, sans-serif; }
@@ -33,95 +33,102 @@
   </style>
 </head>
 <body>
-  <div id="info" class="info-box">Đang khởi tạo...</div>
+  <div id="info" class="info-box">Đang tải bản đồ...</div>
   <div id="legend" class="legend-box" style="display:none;"></div>
   <div id="map"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
-    const infoEl = document.getElementById('info');
-    const legendEl = document.getElementById('legend');
+    var infoEl = document.getElementById('info');
+    var legendEl = document.getElementById('legend');
 
-    window.addEventListener('error', e => {
-      infoEl.textContent = 'Lỗi JS: ' + (e.message || e.type);
-    });
-    window.addEventListener('unhandledrejection', e => {
-      infoEl.textContent = 'Lỗi Promise: ' + (e.reason && e.reason.message ? e.reason.message : e.reason);
-    });
+    window.onerror = function (msg) {
+      infoEl.textContent = 'Lỗi JS: ' + msg;
+    };
 
-    const PALETTE = [
+    var PALETTE = [
       '#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed',
       '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5',
       '#0d9488', '#be123c'
     ];
 
-    const normalize = s => (s || '')
-      .toLowerCase()
-      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-      .replace(/đ/g, 'd')
-      .replace(/\b(tinh|thanh pho|tp|quan|huyen|thi xa|phuong|xa|thi tran)\b\.?/g, '')
-      .replace(/[^a-z0-9]/g, '');
-
-    const stripProv = s => (s || '')
-      .toLowerCase()
-      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-      .replace(/đ/g, 'd')
-      .replace(/\b(tinh|thanh pho|tp)\b\.?/g, '')
-      .replace(/[^a-z0-9]/g, '');
-
-    const normKey = s => String(s || '').trim().toLowerCase();
-
-    async function fetchJsonStep(url, label, timeoutMs = 20000) {
-      infoEl.textContent = `Đang tải ${label}...`;
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), timeoutMs);
-      try {
-        const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
-        if (!res.ok) throw new Error(`${label} lỗi HTTP ${res.status}`);
-        return await res.json();
-      } finally {
-        clearTimeout(t);
+    function stripDiacritics(str) {
+      var s = String(str || '').toLowerCase();
+      if (s.normalize) {
+        s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
       }
+      s = s.replace(/đ/g, 'd');
+      return s;
+    }
+
+    function cleanKey(str) {
+      var s = stripDiacritics(str);
+      s = s.replace(/thanh pho/g, '').replace(/tinh/g, '').replace(/quan/g, '')
+           .replace(/huyen/g, '').replace(/thi xa/g, '').replace(/phuong/g, '')
+           .replace(/thi tran/g, '').replace(/xa/g, '');
+      return s.replace(/[^a-z0-9]/g, '');
+    }
+
+    function cleanProv(str) {
+      var s = stripDiacritics(str);
+      s = s.replace(/thanh pho/g, '').replace(/tinh/g, '').replace(/\btp\b/g, '');
+      return s.replace(/[^a-z0-9]/g, '');
+    }
+
+    function normLower(str) {
+      return String(str || '').trim().toLowerCase();
     }
 
     function renderLegend(title, items, map) {
       if (!items.length) return;
       legendEl.style.display = 'block';
-      legendEl.innerHTML = `<div class="legend-title">${title}</div>` +
-        items.map((it, i) => `
-          <div class="legend-item" data-idx="${i}">
-            <span class="swatch" style="background:${it.color};"></span>
-            <span>
-              <strong>${it.label}</strong>
-              ${it.sub ? `<span class="legend-sub">${it.sub}</span>` : ''}
-            </span>
-          </div>
-        `).join('');
+      var html = '<div class="legend-title">' + title + '</div>';
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        html += '<div class="legend-item" data-idx="' + i + '">' +
+                '<span class="swatch" style="background:' + it.color + ';"></span>' +
+                '<span><strong>' + it.label + '</strong>' +
+                (it.sub ? '<span class="legend-sub">' + it.sub + '</span>' : '') +
+                '</span></div>';
+      }
+      legendEl.innerHTML = html;
 
-      legendEl.querySelectorAll('.legend-item').forEach(el => {
-        el.addEventListener('click', () => {
-          const it = items[Number(el.dataset.idx)];
-          if (it && it.layer && it.layer.getBounds) {
-            it.layer.bringToFront();
-            map.fitBounds(it.layer.getBounds(), { padding: [36, 36] });
-            if (it.layer.openPopup) it.layer.openPopup();
+      var nodes = legendEl.querySelectorAll('.legend-item');
+      for (var j = 0; j < nodes.length; j++) {
+        nodes[j].onclick = function () {
+          var idx = Number(this.getAttribute('data-idx'));
+          var item = items[idx];
+          if (item && item.layer && item.layer.getBounds) {
+            item.layer.bringToFront();
+            map.fitBounds(item.layer.getBounds(), { padding: [36, 36] });
+            if (item.layer.openPopup) item.layer.openPopup();
           }
-        });
-      });
+        };
+      }
     }
 
-    (async () => {
+    (async function () {
       try {
         if (typeof L === 'undefined') {
           infoEl.textContent = 'Không tải được thư viện Leaflet.';
           return;
         }
-        const map = L.map('map').setView([10.0452, 105.7469], 10);
+        var map = L.map('map').setView([10.0452, 105.7469], 10);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          maxZoom: 18, attribution: '&copy; OpenStreetMap'
+          maxZoom: 18,
+          attribution: '&copy; OpenStreetMap'
         }).addTo(map);
 
-        const params = new URLSearchParams(location.search);
-        const scope = (params.get('scope') || 'ward').toLowerCase();
-        const newProv = params.get('newProv') || '';
-        const newWard = params.get('newWard') || '';
+        var params = new URLSearchParams(window.location.search);
+        var scope = (params.get('scope') || 'ward').toLowerCase();
+        var newProv = params.get('newProv') || '';
+        var newWard = params.get('newWard') || '';
+        var code = params.get('code') || '';
+
+        infoEl.textContent = 'Đang tải new-to-old.json...';
+        var resMap = await fetch('./new-to-old.json', { cache: 'no-store' });
+        if (!resMap.ok) throw new Error('new-to-old.json lỗi HTTP ' + resMap.status);
+        var mapping = await resMap.json();
+
+        var provIndex = {};
+        try {
