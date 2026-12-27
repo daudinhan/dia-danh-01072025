@@ -62,6 +62,10 @@
     var gpsWatchId = null;
     var userMarker = null;
     var accuracyCircle = null;
+    var nearestConnectorLine = null;
+    var nearestEdgeDot = null;
+    var highlightLayer = null;
+    var hasAutoFittedGps = false;
     var activeBoundaryEntries = [];
 
     function setBaseInfo(msg) {
@@ -217,18 +221,105 @@
       return false;
     }
 
-    function findMatchedBoundaries(lat, lng) {
-      var matched = [];
+    function haversineMeters(lat1, lng1, lat2, lng2) {
+      var R = 6371000;
+      var toRad = Math.PI / 180;
+      var dLat = (lat2 - lat1) * toRad;
+      var dLng = (lng2 - lng1) * toRad;
+      var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) *
+        Math.sin(dLng / 2) * Math.sin(dLng / 2);
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function projectToSegment(lat, lng, lat1, lng1, lat2, lng2) {
+      var cosLat = Math.cos(lat * Math.PI / 180);
+      var px = (lng - lng1) * cosLat;
+      var py = lat - lat1;
+      var vx = (lng2 - lng1) * cosLat;
+      var vy = lat2 - lat1;
+      var lenSq = vx * vx + vy * vy;
+      var t = lenSq > 0 ? (px * vx + py * vy) / lenSq : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      var projLng = lng1 + t * (lng2 - lng1);
+      var projLat = lat1 + t * (lat2 - lat1);
+      return {
+        meters: haversineMeters(lat, lng, projLat, projLng),
+        lat: projLat,
+        lng: projLng
+      };
+    }
+
+    function minDistanceToGeometry(lat, lng, geom) {
+      if (!geom) return null;
+      var polys = geom.type === 'Polygon'
+        ? [geom.coordinates]
+        : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
+      var best = null;
+      for (var p = 0; p < polys.length; p++) {
+        var rings = polys[p] || [];
+        for (var r = 0; r < rings.length; r++) {
+          var ring = rings[r] || [];
+          for (var i = 0; i < ring.length - 1; i++) {
+            var a = ring[i], b = ring[i + 1];
+            var proj = projectToSegment(lat, lng, a[1], a[0], b[1], b[0]);
+            if (!best || proj.meters < best.meters) best = proj;
+          }
+        }
+      }
+      return best;
+    }
+
+    function findNearestBoundary(lat, lng) {
+      var best = null;
+      for (var i = 0; i < activeBoundaryEntries.length; i++) {
+        var entry = activeBoundaryEntries[i];
+        var feat = entry.feature;
+        var geom = feat && feat.geometry;
+        if (!geom) continue;
+        var bbox = getGeometryBBox(geom);
+        if (bbox && best) {
+          var pad = (best.meters / 111000) + 0.02;
+          if (lng < bbox.minLng - pad || lng > bbox.maxLng + pad ||
+              lat < bbox.minLat - pad || lat > bbox.maxLat + pad) {
+            continue;
+          }
+        }
+        var proj = minDistanceToGeometry(lat, lng, geom);
+        if (proj && (!best || proj.meters < best.meters)) {
+          var pr = feat.properties || {};
+          best = {
+            label: entry.label || pr.NAME_3 || pr.NAME_1 || 'Ranh giới',
+            meters: proj.meters,
+            lat: proj.lat,
+            lng: proj.lng
+          };
+        }
+      }
+      return best;
+    }
+
+    function formatDistance(meters) {
+      if (!isFinite(meters)) return '';
+      if (meters < 1000) return Math.round(meters) + 'm';
+      return (meters / 1000).toFixed(2) + 'km';
+    }
+
+    function findMatchedFeatures(lat, lng) {
+      var labels = [];
+      var features = [];
       for (var i = 0; i < activeBoundaryEntries.length; i++) {
         var entry = activeBoundaryEntries[i];
         var feat = entry.feature;
         if (feat && pointInGeometry(lng, lat, feat.geometry)) {
+          features.push(feat);
           var pr = feat.properties || {};
           var label = entry.label || pr.NAME_3 || pr.NAME_1 || 'Ranh giới';
-          if (matched.indexOf(label) === -1) matched.push(label);
+          if (labels.indexOf(label) === -1) labels.push(label);
         }
       }
-      return matched;
+      return { labels: labels, features: features };
     }
 
     function renderLegend(title, items, map) {
@@ -269,35 +360,99 @@
         attribution: '&copy; OpenStreetMap'
       }).addTo(map);
 
-      function applyGpsPosition(pos, shouldPan) {
+      function clearNearestConnector() {
+        if (nearestConnectorLine && map.hasLayer(nearestConnectorLine)) map.removeLayer(nearestConnectorLine);
+        if (nearestEdgeDot && map.hasLayer(nearestEdgeDot)) map.removeLayer(nearestEdgeDot);
+        nearestConnectorLine = null;
+        nearestEdgeDot = null;
+      }
+
+      function clearHighlight() {
+        if (highlightLayer && map.hasLayer(highlightLayer)) map.removeLayer(highlightLayer);
+        highlightLayer = null;
+      }
+
+      function updateNearestConnector(lat, lng, nearest) {
+        if (!nearest || !isFinite(nearest.lat) || !isFinite(nearest.lng)) {
+          clearNearestConnector();
+          return;
+        }
+        var edgePt = [nearest.lat, nearest.lng];
+        var pts = [[lat, lng], edgePt];
+        if (!nearestConnectorLine) {
+          nearestConnectorLine = L.polyline(pts, {
+            color: '#dc2626', weight: 2.5, dashArray: '6, 6', opacity: 0.92
+          }).addTo(map);
+        } else {
+          nearestConnectorLine.setLatLngs(pts);
+        }
+        if (!nearestEdgeDot) {
+          nearestEdgeDot = L.circleMarker(edgePt, {
+            radius: 5, color: '#ffffff', weight: 1.5, fillColor: '#dc2626', fillOpacity: 1
+          }).addTo(map);
+        } else {
+          nearestEdgeDot.setLatLng(edgePt);
+        }
+        nearestConnectorLine.bringToFront();
+        nearestEdgeDot.bringToFront();
+      }
+
+      function updateHighlight(features) {
+        clearHighlight();
+        if (!features || !features.length) return;
+        highlightLayer = L.geoJSON({ type: 'FeatureCollection', features: features }, {
+          style: { color: '#0f172a', weight: 4, fillColor: '#facc15', fillOpacity: 0.25 },
+          interactive: false
+        }).addTo(map);
+        highlightLayer.bringToFront();
+      }
+
+      function applyGpsPosition(pos, shouldFitOnce) {
         var lat = pos.coords.latitude;
         var lng = pos.coords.longitude;
         var acc = Math.round(pos.coords.accuracy || 0);
+        var pt = [lat, lng];
 
         if (!userMarker) {
-          userMarker = L.circleMarker([lat, lng], {
+          userMarker = L.circleMarker(pt, {
             radius: 7, color: '#ffffff', weight: 2, fillColor: '#1d4ed8', fillOpacity: 1
           }).addTo(map);
-          accuracyCircle = L.circle([lat, lng], {
+          accuracyCircle = L.circle(pt, {
             radius: acc, color: '#1d4ed8', weight: 1, fillColor: '#3b82f6', fillOpacity: 0.14
           }).addTo(map);
         } else {
-          userMarker.setLatLng([lat, lng]);
-          accuracyCircle.setLatLng([lat, lng]).setRadius(acc);
+          userMarker.setLatLng(pt);
+          accuracyCircle.setLatLng(pt).setRadius(acc);
         }
-        userMarker.bringToFront();
-        if (shouldPan) map.panTo([lat, lng]);
 
-        var matched = findMatchedBoundaries(lat, lng);
+        if (shouldFitOnce && !hasAutoFittedGps) {
+          hasAutoFittedGps = true;
+          map.panTo(pt);
+        }
+
+        var hit = findMatchedFeatures(lat, lng);
         var coordStr = lat.toFixed(5) + ', ' + lng.toFixed(5) + ' (±' + acc + 'm)';
         infoEl.style.background = '#ffffff';
         infoEl.style.color = '#0f172a';
-        infoEl.textContent = matched.length
-          ? 'GPS: ' + coordStr + ' → Trong: ' + matched.join(' | ')
-          : 'GPS: ' + coordStr + ' → Ngoài ranh giới đang vẽ';
+
+        if (hit.labels.length) {
+          clearNearestConnector();
+          updateHighlight(hit.features);
+          infoEl.textContent = 'GPS: ' + coordStr + ' → Trong: ' + hit.labels.join(' | ');
+        } else {
+          clearHighlight();
+          var nearest = findNearestBoundary(lat, lng);
+          updateNearestConnector(lat, lng, nearest);
+          infoEl.textContent = nearest
+            ? 'GPS: ' + coordStr + ' → Ngoài vùng vẽ · Cách ~' + formatDistance(nearest.meters) + ' (' + nearest.label + ')'
+            : 'GPS: ' + coordStr + ' → Ngoài ranh giới đang vẽ';
+        }
+        if (userMarker) userMarker.bringToFront();
       }
 
       function handleGpsError(err) {
+        clearNearestConnector();
+        clearHighlight();
         showErr('GPS (' + err.code + '): ' + (err.message || 'Không lấy được vị trí'));
       }
 
@@ -315,6 +470,8 @@
         if (gpsWatchId !== null) {
           navigator.geolocation.clearWatch(gpsWatchId);
           gpsWatchId = null;
+          clearNearestConnector();
+          clearHighlight();
           btnWatch.classList.remove('active');
           btnWatch.textContent = 'Theo dõi';
           if (baseStatusText) setBaseInfo(baseStatusText);
@@ -333,6 +490,12 @@
       var newProv = params.get('newProv') || '';
       var newWard = params.get('newWard') || '';
       var code = params.get('code') || '';
+      var autoGps = (params.get('gps') || '').toLowerCase();
+
+      function triggerAutoGpsIfNeeded() {
+        if (autoGps === 'watch' && gpsWatchId === null) btnWatch.click();
+        else if ((autoGps === '1' || autoGps === 'true') && !userMarker) btnLocate.click();
+      }
 
       setBaseInfo('Đang tải new-to-old.json...');
       fetchJson('./new-to-old.json').then(function (mapping) {
@@ -404,6 +567,7 @@
                 showErr('Không tải được GeoJSON tỉnh cũ cho ' + pInfo.prov);
               }
               renderLegend('Các tỉnh/TP cũ → ' + pInfo.prov, legendItems, map);
+              triggerAutoGpsIfNeeded();
             });
             return;
           }
@@ -470,6 +634,7 @@
               showErr('Mới: ' + wInfo.name + ' (' + wInfo.olds.length + ' mảnh cũ) — chưa khớp đa giác.');
             }
             renderLegend('Các mảnh cũ → ' + wInfo.name + ' (' + wInfo.olds.length + ')', legendItems, map);
+            triggerAutoGpsIfNeeded();
           });
         });
       }).catch(showErr);
