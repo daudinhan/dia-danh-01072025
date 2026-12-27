@@ -29,7 +29,18 @@
       border-radius: 10px; padding: 10px 12px; max-width: 310px; max-height: 44vh;
       overflow-y: auto; box-shadow: 0 3px 12px rgba(0,0,0,0.2); font-size: 13px; color: #0f172a;
     }
-    .legend-title { font-weight: 800; margin-bottom: 6px; font-size: 13px; color: #1e3a8a; }
+    .legend-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 6px;
+    }
+    .legend-title { font-weight: 800; font-size: 13px; color: #1e3a8a; }
+    .legend-toggle {
+      background: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1;
+      border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .legend-box.collapsed .legend-list { display: none; }
+    .legend-box.collapsed { max-height: none; padding: 7px 10px; }
+    .legend-box.collapsed .legend-head { margin-bottom: 0; }
     .legend-item {
       display: flex; align-items: flex-start; gap: 8px; padding: 5px 4px;
       border-radius: 6px; cursor: pointer; line-height: 1.3;
@@ -40,11 +51,19 @@
       margin-top: 2px; border: 1px solid rgba(0,0,0,0.35);
     }
     .legend-sub { display: block; color: #475569; font-size: 12px; }
+    .merged-note {
+      display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: #9d174d;
+      font-weight: 700; margin-bottom: 6px; padding: 4px 6px; background: #fdf2f8; border-radius: 6px;
+    }
+    .merged-line { width: 18px; height: 0; border-top: 3px dashed #9d174d; flex-shrink: 0; }
 
     @media (max-width: 640px) {
       .info-box {
-        width: calc(100% - 20px);
-        max-width: calc(100% - 20px);
+        left: 56px;
+        right: 10px;
+        width: calc(100% - 66px);
+        max-width: none;
+        transform: none;
         padding: 7px 10px;
         font-size: 12.5px;
         line-height: 1.35;
@@ -62,7 +81,7 @@
       }
       .legend-box {
         max-width: calc(100% - 122px);
-        max-height: 36vh;
+        max-height: 34vh;
         padding: 8px 10px;
         font-size: 12px;
       }
@@ -93,6 +112,7 @@
     var nearestConnectorLine = null;
     var nearestEdgeDot = null;
     var highlightLayer = null;
+    var mergedOutlineLayer = null;
     var hasAutoFittedGps = false;
     var activeBoundaryEntries = [];
 
@@ -124,10 +144,7 @@
       '#0d9488', '#be123c'
     ];
 
-    var normCache = {};
-    var provCache = {};
-    var jsonCache = {};
-    var geoIndexCache = {};
+    var normCache = {}, provCache = {}, jsonCache = {}, geoIndexCache = {};
 
     function stripDiacritics(str) {
       var s = String(str || '').toLowerCase();
@@ -155,9 +172,7 @@
       return s;
     }
 
-    function normLower(str) {
-      return String(str || '').trim().toLowerCase();
-    }
+    function normLower(str) { return String(str || '').trim().toLowerCase(); }
 
     function fetchJson(url) {
       if (jsonCache[url]) return Promise.resolve(jsonCache[url]);
@@ -187,25 +202,19 @@
       return idx;
     }
 
-    /* --- Kiểm tra điểm trong đa giác (Polygon + MultiPolygon + hole + bbox) --- */
     function getGeometryBBox(geom) {
       if (!geom) return null;
       if (geom._bbox) return geom._bbox;
       var minLng = Infinity, minLat = Infinity, maxLng = -Infinity, maxLat = -Infinity;
-      var polys = geom.type === 'Polygon'
-        ? [geom.coordinates]
-        : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
+      var polys = geom.type === 'Polygon' ? [geom.coordinates] : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
       for (var p = 0; p < polys.length; p++) {
-        var rings = polys[p] || [];
-        for (var r = 0; r < rings.length; r++) {
-          var ring = rings[r] || [];
-          for (var c = 0; c < ring.length; c++) {
-            var pt = ring[c];
-            var lng = pt[0], lat = pt[1];
-            if (lng < minLng) minLng = lng;
-            if (lat < minLat) minLat = lat;
-            if (lng > maxLng) maxLng = lng;
-            if (lat > maxLat) maxLat = lat;
+        for (var r = 0; r < (polys[p] || []).length; r++) {
+          for (var c = 0; c < (polys[p][r] || []).length; c++) {
+            var pt = polys[p][r][c];
+            if (pt[0] < minLng) minLng = pt[0];
+            if (pt[1] < minLat) minLat = pt[1];
+            if (pt[0] > maxLng) maxLng = pt[0];
+            if (pt[1] > maxLat) maxLat = pt[1];
           }
         }
       }
@@ -216,84 +225,58 @@
     function pointInRing(lng, lat, ring) {
       var inside = false;
       for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-        var xi = ring[i][0], yi = ring[i][1];
-        var xj = ring[j][0], yj = ring[j][1];
+        var xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
         var dy = (yj - yi) || 1e-12;
-        var intersect = ((yi > lat) !== (yj > lat)) &&
-          (lng < ((xj - xi) * (lat - yi)) / dy + xi);
-        if (intersect) inside = !inside;
+        if (((yi > lat) !== (yj > lat)) && (lng < ((xj - xi) * (lat - yi)) / dy + xi)) inside = !inside;
       }
       return inside;
     }
 
     function pointInPolygon(lng, lat, rings) {
       if (!rings || !rings.length || !pointInRing(lng, lat, rings[0])) return false;
-      for (var r = 1; r < rings.length; r++) {
-        if (pointInRing(lng, lat, rings[r])) return false;
-      }
+      for (var r = 1; r < rings.length; r++) if (pointInRing(lng, lat, rings[r])) return false;
       return true;
     }
 
     function pointInGeometry(lng, lat, geom) {
       if (!geom) return false;
       var bbox = getGeometryBBox(geom);
-      if (!bbox || lng < bbox.minLng || lng > bbox.maxLng || lat < bbox.minLat || lat > bbox.maxLat) {
-        return false;
-      }
-      if (geom.type === 'Polygon') {
-        return pointInPolygon(lng, lat, geom.coordinates);
-      }
+      if (!bbox || lng < bbox.minLng || lng > bbox.maxLng || lat < bbox.minLat || lat > bbox.maxLat) return false;
+      if (geom.type === 'Polygon') return pointInPolygon(lng, lat, geom.coordinates);
       if (geom.type === 'MultiPolygon') {
-        for (var i = 0; i < geom.coordinates.length; i++) {
-          if (pointInPolygon(lng, lat, geom.coordinates[i])) return true;
-        }
+        for (var i = 0; i < geom.coordinates.length; i++) if (pointInPolygon(lng, lat, geom.coordinates[i])) return true;
       }
       return false;
     }
 
     function haversineMeters(lat1, lng1, lat2, lng2) {
-      var R = 6371000;
-      var toRad = Math.PI / 180;
-      var dLat = (lat2 - lat1) * toRad;
-      var dLng = (lng2 - lng1) * toRad;
+      var R = 6371000, toRad = Math.PI / 180;
+      var dLat = (lat2 - lat1) * toRad, dLng = (lng2 - lng1) * toRad;
       var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) *
-        Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
       return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     }
 
     function projectToSegment(lat, lng, lat1, lng1, lat2, lng2) {
       var cosLat = Math.cos(lat * Math.PI / 180);
-      var px = (lng - lng1) * cosLat;
-      var py = lat - lat1;
-      var vx = (lng2 - lng1) * cosLat;
-      var vy = lat2 - lat1;
+      var px = (lng - lng1) * cosLat, py = lat - lat1;
+      var vx = (lng2 - lng1) * cosLat, vy = lat2 - lat1;
       var lenSq = vx * vx + vy * vy;
       var t = lenSq > 0 ? (px * vx + py * vy) / lenSq : 0;
-      if (t < 0) t = 0;
-      else if (t > 1) t = 1;
-      var projLng = lng1 + t * (lng2 - lng1);
-      var projLat = lat1 + t * (lat2 - lat1);
-      return {
-        meters: haversineMeters(lat, lng, projLat, projLng),
-        lat: projLat,
-        lng: projLng
-      };
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      var projLng = lng1 + t * (lng2 - lng1), projLat = lat1 + t * (lat2 - lat1);
+      return { meters: haversineMeters(lat, lng, projLat, projLng), lat: projLat, lng: projLng };
     }
 
     function minDistanceToGeometry(lat, lng, geom) {
       if (!geom) return null;
-      var polys = geom.type === 'Polygon'
-        ? [geom.coordinates]
-        : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
+      var polys = geom.type === 'Polygon' ? [geom.coordinates] : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
       var best = null;
       for (var p = 0; p < polys.length; p++) {
-        var rings = polys[p] || [];
-        for (var r = 0; r < rings.length; r++) {
-          var ring = rings[r] || [];
+        for (var r = 0; r < (polys[p] || []).length; r++) {
+          var ring = polys[p][r] || [];
           for (var i = 0; i < ring.length - 1; i++) {
-            var a = ring[i], b = ring[i + 1];
-            var proj = projectToSegment(lat, lng, a[1], a[0], b[1], b[0]);
+            var proj = projectToSegment(lat, lng, ring[i][1], ring[i][0], ring[i + 1][1], ring[i + 1][0]);
             if (!best || proj.meters < best.meters) best = proj;
           }
         }
@@ -304,27 +287,17 @@
     function findNearestBoundary(lat, lng) {
       var best = null;
       for (var i = 0; i < activeBoundaryEntries.length; i++) {
-        var entry = activeBoundaryEntries[i];
-        var feat = entry.feature;
-        var geom = feat && feat.geometry;
+        var entry = activeBoundaryEntries[i], feat = entry.feature, geom = feat && feat.geometry;
         if (!geom) continue;
         var bbox = getGeometryBBox(geom);
         if (bbox && best) {
           var pad = (best.meters / 111000) + 0.02;
-          if (lng < bbox.minLng - pad || lng > bbox.maxLng + pad ||
-              lat < bbox.minLat - pad || lat > bbox.maxLat + pad) {
-            continue;
-          }
+          if (lng < bbox.minLng - pad || lng > bbox.maxLng + pad || lat < bbox.minLat - pad || lat > bbox.maxLat + pad) continue;
         }
         var proj = minDistanceToGeometry(lat, lng, geom);
         if (proj && (!best || proj.meters < best.meters)) {
           var pr = feat.properties || {};
-          best = {
-            label: entry.label || pr.NAME_3 || pr.NAME_1 || 'Ranh giới',
-            meters: proj.meters,
-            lat: proj.lat,
-            lng: proj.lng
-          };
+          best = { label: entry.label || pr.NAME_3 || pr.NAME_1 || 'Ranh giới', meters: proj.meters, lat: proj.lat, lng: proj.lng };
         }
       }
       return best;
@@ -332,16 +305,13 @@
 
     function formatDistance(meters) {
       if (!isFinite(meters)) return '';
-      if (meters < 1000) return Math.round(meters) + 'm';
-      return (meters / 1000).toFixed(2) + 'km';
+      return meters < 1000 ? Math.round(meters) + 'm' : (meters / 1000).toFixed(2) + 'km';
     }
 
     function findMatchedFeatures(lat, lng) {
-      var labels = [];
-      var features = [];
+      var labels = [], features = [];
       for (var i = 0; i < activeBoundaryEntries.length; i++) {
-        var entry = activeBoundaryEntries[i];
-        var feat = entry.feature;
+        var entry = activeBoundaryEntries[i], feat = entry.feature;
         if (feat && pointInGeometry(lng, lat, feat.geometry)) {
           features.push(feat);
           var pr = feat.properties || {};
@@ -355,7 +325,12 @@
     function renderLegend(title, items, map) {
       if (!items.length) return;
       legendEl.style.display = 'block';
-      var html = '<div class="legend-title">' + title + '</div>';
+      var html = '<div class="legend-head">'
+        + '<span class="legend-title">' + title + '</span>'
+        + '<button id="btnLegendToggle" type="button" class="legend-toggle">Thu gọn</button>'
+        + '</div>'
+        + '<div class="merged-note"><span class="merged-line"></span>Khung bao ngoài đơn vị mới</div>'
+        + '<div class="legend-list">';
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
         html += '<div class="legend-item" data-idx="' + i + '">'
@@ -364,7 +339,15 @@
           + (it.sub ? '<span class="legend-sub">' + it.sub + '</span>' : '')
           + '</span></div>';
       }
+      html += '</div>';
       legendEl.innerHTML = html;
+
+      var toggleBtn = document.getElementById('btnLegendToggle');
+      toggleBtn.onclick = function () {
+        var isCollapsed = legendEl.classList.toggle('collapsed');
+        toggleBtn.textContent = isCollapsed ? 'Mở' : 'Thu gọn';
+      };
+
       var rows = legendEl.querySelectorAll('.legend-item');
       for (var j = 0; j < rows.length; j++) {
         (function (idx) {
@@ -372,6 +355,7 @@
             var layer = items[idx].layer;
             if (layer && layer.getBounds) {
               layer.bringToFront();
+              if (mergedOutlineLayer) mergedOutlineLayer.bringToFront();
               map.fitBounds(layer.getBounds(), { padding: [36, 36] });
               if (layer.openPopup) layer.openPopup();
             }
@@ -393,8 +377,7 @@
       function clearNearestConnector() {
         if (nearestConnectorLine && map.hasLayer(nearestConnectorLine)) map.removeLayer(nearestConnectorLine);
         if (nearestEdgeDot && map.hasLayer(nearestEdgeDot)) map.removeLayer(nearestEdgeDot);
-        nearestConnectorLine = null;
-        nearestEdgeDot = null;
+        nearestConnectorLine = nearestEdgeDot = null;
       }
 
       function clearHighlight() {
@@ -402,27 +385,27 @@
         highlightLayer = null;
       }
 
+      function renderMergedOutline(features) {
+        if (mergedOutlineLayer && map.hasLayer(mergedOutlineLayer)) map.removeLayer(mergedOutlineLayer);
+        mergedOutlineLayer = null;
+        if (!features || !features.length) return;
+        mergedOutlineLayer = L.geoJSON({ type: 'FeatureCollection', features: features }, {
+          style: { color: '#9d174d', weight: 3.5, dashArray: '8, 5', fillOpacity: 0, opacity: 0.95 },
+          interactive: false
+        }).addTo(map);
+        mergedOutlineLayer.bringToFront();
+      }
+
       function updateNearestConnector(lat, lng, nearest) {
-        if (!nearest || !isFinite(nearest.lat) || !isFinite(nearest.lng)) {
-          clearNearestConnector();
-          return;
-        }
+        if (!nearest || !isFinite(nearest.lat) || !isFinite(nearest.lng)) return clearNearestConnector();
         var edgePt = [nearest.lat, nearest.lng];
         var pts = [[lat, lng], edgePt];
         if (!nearestConnectorLine) {
-          nearestConnectorLine = L.polyline(pts, {
-            color: '#dc2626', weight: 2.5, dashArray: '6, 6', opacity: 0.92
-          }).addTo(map);
-        } else {
-          nearestConnectorLine.setLatLngs(pts);
-        }
+          nearestConnectorLine = L.polyline(pts, { color: '#dc2626', weight: 2.5, dashArray: '6, 6', opacity: 0.92 }).addTo(map);
+        } else nearestConnectorLine.setLatLngs(pts);
         if (!nearestEdgeDot) {
-          nearestEdgeDot = L.circleMarker(edgePt, {
-            radius: 5, color: '#ffffff', weight: 1.5, fillColor: '#dc2626', fillOpacity: 1
-          }).addTo(map);
-        } else {
-          nearestEdgeDot.setLatLng(edgePt);
-        }
+          nearestEdgeDot = L.circleMarker(edgePt, { radius: 5, color: '#ffffff', weight: 1.5, fillColor: '#dc2626', fillOpacity: 1 }).addTo(map);
+        } else nearestEdgeDot.setLatLng(edgePt);
         nearestConnectorLine.bringToFront();
         nearestEdgeDot.bringToFront();
       }
@@ -438,19 +421,14 @@
       }
 
       function applyGpsPosition(pos, shouldFitOnce) {
-        var lat = pos.coords.latitude;
-        var lng = pos.coords.longitude;
+        var lat = pos.coords.latitude, lng = pos.coords.longitude;
         var acc = Math.round(pos.coords.accuracy || 0);
         var pt = [lat, lng];
         var isLowAcc = acc > GPS_LOW_ACCURACY_THRESHOLD_M;
 
         if (!userMarker) {
-          userMarker = L.circleMarker(pt, {
-            radius: 7, color: '#ffffff', weight: 2, fillColor: '#1d4ed8', fillOpacity: 1
-          }).addTo(map);
-          accuracyCircle = L.circle(pt, {
-            radius: acc, color: '#1d4ed8', weight: 1, fillColor: '#3b82f6', fillOpacity: 0.14
-          }).addTo(map);
+          userMarker = L.circleMarker(pt, { radius: 7, color: '#ffffff', weight: 2, fillColor: '#1d4ed8', fillOpacity: 1 }).addTo(map);
+          accuracyCircle = L.circle(pt, { radius: acc, color: '#1d4ed8', weight: 1, fillColor: '#3b82f6', fillOpacity: 0.14 }).addTo(map);
         } else {
           userMarker.setLatLng(pt);
           accuracyCircle.setLatLng(pt).setRadius(acc);
@@ -461,10 +439,7 @@
           fillOpacity: isLowAcc ? 0.08 : 0.14
         });
 
-        if (shouldFitOnce && !hasAutoFittedGps) {
-          hasAutoFittedGps = true;
-          map.panTo(pt);
-        }
+        if (shouldFitOnce && !hasAutoFittedGps) { hasAutoFittedGps = true; map.panTo(pt); }
 
         var hit = findMatchedFeatures(lat, lng);
         var coordStr = lat.toFixed(5) + ', ' + lng.toFixed(5) + ' (±' + acc + 'm)';
@@ -486,6 +461,7 @@
             ? 'GPS: ' + coordStr + ' → Ngoài vùng vẽ · Cách ~' + formatDistance(nearest.meters) + ' (' + nearest.label + ')' + accWarn
             : 'GPS: ' + coordStr + ' → Ngoài ranh giới đang vẽ' + accWarn;
         }
+        if (mergedOutlineLayer) mergedOutlineLayer.bringToFront();
         if (userMarker) userMarker.bringToFront();
       }
 
@@ -500,9 +476,7 @@
       btnLocate.onclick = function () {
         if (!navigator.geolocation) return handleGpsError({ code: 0, message: 'Trình duyệt không hỗ trợ GPS' });
         setBaseInfo('Đang lấy tọa độ GPS...');
-        navigator.geolocation.getCurrentPosition(function (pos) {
-          applyGpsPosition(pos, true);
-        }, handleGpsError, gpsOpts);
+        navigator.geolocation.getCurrentPosition(function (pos) { applyGpsPosition(pos, true); }, handleGpsError, gpsOpts);
       };
 
       btnWatch.onclick = function () {
@@ -519,9 +493,7 @@
         if (!navigator.geolocation) return handleGpsError({ code: 0, message: 'Trình duyệt không hỗ trợ GPS' });
         btnWatch.classList.add('active');
         btnWatch.textContent = 'Đang theo dõi';
-        gpsWatchId = navigator.geolocation.watchPosition(function (pos) {
-          applyGpsPosition(pos, false);
-        }, handleGpsError, gpsOpts);
+        gpsWatchId = navigator.geolocation.watchPosition(function (pos) { applyGpsPosition(pos, false); }, handleGpsError, gpsOpts);
       };
 
       var params = new URLSearchParams(window.location.search);
@@ -557,6 +529,7 @@
 
           var boundsGroup = L.featureGroup().addTo(map);
           var legendItems = [];
+          var outlineFeatures = [];
           activeBoundaryEntries = [];
 
           if (scope === 'prov') {
@@ -573,33 +546,29 @@
 
             setBaseInfo('Đang tải ' + pInfo.oldProvs.length + ' tỉnh/TP cũ...');
             Promise.allSettled(pInfo.oldProvs.map(function (oldPName) {
-              return fetchJson(getGeoUrl(oldPName)).then(function (data) {
-                return { name: oldPName, data: data };
-              });
+              return fetchJson(getGeoUrl(oldPName)).then(function (data) { return { name: oldPName, data: data }; });
             })).then(function (loaded) {
               for (var p = 0; p < loaded.length; p++) {
                 var st = loaded[p];
                 if (st.status !== 'fulfilled' || !st.value || !st.value.data) continue;
-                var item = st.value;
-                var pColor = PALETTE[p % PALETTE.length];
+                var item = st.value, pColor = PALETTE[p % PALETTE.length];
                 var feats = (item.data && item.data.features) || [];
                 for (var fi = 0; fi < feats.length; fi++) {
                   var pr0 = (feats[fi] && feats[fi].properties) || {};
-                  activeBoundaryEntries.push({
-                    feature: feats[fi],
-                    label: (pr0.NAME_3 ? pr0.NAME_3 + ' (' + item.name + ')' : item.name)
-                  });
+                  activeBoundaryEntries.push({ feature: feats[fi], label: (pr0.NAME_3 ? pr0.NAME_3 + ' (' + item.name + ')' : item.name) });
+                  outlineFeatures.push(feats[fi]);
                 }
                 var layerP = L.geoJSON(item.data, {
-                  style: { color: pColor, weight: 1.5, fillColor: pColor, fillOpacity: 0.22 },
+                  style: { color: pColor, weight: 1.5, fillColor: pColor, fillOpacity: 0.16 },
                   onEachFeature: function (f, l) {
                     var pr = f.properties || {};
-                    l.bindPopup('<b>Cũ: ' + (pr.NAME_3 || '') + '</b><br>' + (pr.NAME_2 || '') + ', ' + (pr.NAME_1 || item.name) + '<br><span style="color:#1d4ed8;"><b>→ Mới:</b> ' + pInfo.prov + '</span>');
+                    l.bindPopup('<b>Cũ: ' + (pr.NAME_3 || '') + '</b><br>' + (pr.NAME_2 || '') + ', ' + (pr.NAME_1 || item.name) + '<br><span style="color:#9d174d;"><b>→ Mới:</b> ' + pInfo.prov + '</span>');
                   }
                 }).addTo(boundsGroup);
                 legendItems.push({ color: pColor, label: item.name, sub: 'Tỉnh/TP cũ', layer: layerP });
               }
               if (boundsGroup.getLayers().length) {
+                renderMergedOutline(outlineFeatures);
                 map.fitBounds(boundsGroup.getBounds(), { padding: [24, 24] });
                 setBaseInfo('Mới: ' + pInfo.prov + ' (' + legendItems.length + '/' + pInfo.oldProvs.length + ' tỉnh/TP cũ)');
               } else {
@@ -612,11 +581,8 @@
           }
 
           var wInfo = null;
-          if (code && mapping.wards && mapping.wards['code:' + code]) {
-            wInfo = mapping.wards['code:' + code];
-          } else if (mapping.wards) {
-            wInfo = mapping.wards['name:' + normLower(newProv) + '|' + normLower(newWard)];
-          }
+          if (code && mapping.wards && mapping.wards['code:' + code]) wInfo = mapping.wards['code:' + code];
+          else if (mapping.wards) wInfo = mapping.wards['name:' + normLower(newProv) + '|' + normLower(newWard)];
           if (!wInfo) { showErr('Chưa khớp xã/phường mới: ' + (newWard || code)); return; }
 
           setBaseInfo('Đang tải ranh giới cũ cho ' + wInfo.name + '...');
@@ -631,30 +597,26 @@
               }
             }
             for (var w = 0; w < wInfo.olds.length; w++) {
-              var o = wInfo.olds[w];
-              var gIdx = idxMap[o.prov];
+              var o = wInfo.olds[w], gIdx = idxMap[o.prov];
               if (!gIdx) continue;
-              var nDist = cleanKey(o.dist);
-              var nWard = cleanKey(o.ward);
-              var bucket = gIdx.byWard[nWard] || [];
-              var matched = [];
+              var nDist = cleanKey(o.dist), nWard = cleanKey(o.ward);
+              var bucket = gIdx.byWard[nWard] || [], matched = [];
               for (var b = 0; b < bucket.length; b++) {
                 var entry = bucket[b];
-                if (!nDist || entry.distKey.indexOf(nDist) >= 0 || nDist.indexOf(entry.distKey) >= 0) {
-                  matched.push(entry.feat);
-                }
+                if (!nDist || entry.distKey.indexOf(nDist) >= 0 || nDist.indexOf(entry.distKey) >= 0) matched.push(entry.feat);
               }
               if (!matched.length) continue;
               var wColor = PALETTE[w % PALETTE.length];
               var wardLabel = o.ward + ' (' + o.dist + ', ' + o.prov + ')';
               for (var mf = 0; mf < matched.length; mf++) {
                 activeBoundaryEntries.push({ feature: matched[mf], label: wardLabel });
+                outlineFeatures.push(matched[mf]);
               }
               var wLayer = L.geoJSON({ type: 'FeatureCollection', features: matched }, {
-                style: { color: wColor, weight: 2.5, fillColor: wColor, fillOpacity: 0.34 },
+                style: { color: wColor, weight: 2, fillColor: wColor, fillOpacity: 0.2 },
                 onEachFeature: (function (item) {
                   return function (f, l) {
-                    l.bindPopup('<b>Cũ: ' + item.ward + '</b><br>' + item.dist + ', ' + item.prov + (item.form ? '<br><i>(' + item.form + ')</i>' : '') + '<br><span style="color:#1d4ed8;"><b>→ Mới:</b> ' + wInfo.name + ', ' + wInfo.prov + '</span>');
+                    l.bindPopup('<b>Cũ: ' + item.ward + '</b><br>' + item.dist + ', ' + item.prov + (item.form ? '<br><i>(' + item.form + ')</i>' : '') + '<br><span style="color:#9d174d;"><b>→ Mới:</b> ' + wInfo.name + ', ' + wInfo.prov + '</span>');
                   };
                 })(o)
               }).addTo(boundsGroup);
@@ -667,6 +629,7 @@
               });
             }
             if (boundsGroup.getLayers().length) {
+              renderMergedOutline(outlineFeatures);
               map.fitBounds(boundsGroup.getBounds(), { padding: [36, 36] });
               setBaseInfo('Mới: ' + wInfo.name + ' — ' + wInfo.prov + ' (' + legendItems.length + '/' + wInfo.olds.length + ' mảnh cũ)');
             } else {
