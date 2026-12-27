@@ -50,7 +50,12 @@
       width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0;
       margin-top: 2px; border: 1px solid rgba(0,0,0,0.35);
     }
+    .swatch.partial { border: 2px dashed #b45309; }
     .legend-sub { display: block; color: #475569; font-size: 12px; }
+    .partial-tag {
+      display: inline-block; margin-top: 2px; padding: 1px 6px; border-radius: 4px;
+      background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700;
+    }
     .merged-note {
       display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: #9d174d;
       font-weight: 700; margin-bottom: 6px; padding: 4px 6px; background: #fdf2f8; border-radius: 6px;
@@ -132,7 +137,10 @@
       infoEl.textContent = 'Lỗi: ' + msg;
     }
 
-    window.onerror = function (msg) { showErr(msg); };
+    window.onerror = function (msg, url, line, col, err) {
+      if (!err && String(msg) === 'Script error.') return false;
+      showErr((err && err.message) || msg);
+    };
     window.addEventListener('unhandledrejection', function (e) {
       var r = e && e.reason;
       showErr((r && r.message) || String(r || 'Promise lỗi'));
@@ -173,6 +181,11 @@
     }
 
     function normLower(str) { return String(str || '').trim().toLowerCase(); }
+
+    function isPartialForm(formText) {
+      var s = stripDiacritics(formText || '');
+      return s.indexOf('tach') >= 0 || s.indexOf('mot phan') >= 0;
+    }
 
     function fetchJson(url) {
       if (jsonCache[url]) return Promise.resolve(jsonCache[url]);
@@ -334,9 +347,10 @@
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
         html += '<div class="legend-item" data-idx="' + i + '">'
-          + '<span class="swatch" style="background:' + it.color + '"></span>'
+          + '<span class="swatch' + (it.partial ? ' partial' : '') + '" style="background:' + it.color + '"></span>'
           + '<span><strong>' + it.label + '</strong>'
           + (it.sub ? '<span class="legend-sub">' + it.sub + '</span>' : '')
+          + (it.partial ? '<span class="partial-tag">Chưa cắt ranh giới tách (đang tô trọn mảnh cũ)</span>' : '')
           + '</span></div>';
       }
       html += '</div>';
@@ -565,7 +579,7 @@
                     l.bindPopup('<b>Cũ: ' + (pr.NAME_3 || '') + '</b><br>' + (pr.NAME_2 || '') + ', ' + (pr.NAME_1 || item.name) + '<br><span style="color:#9d174d;"><b>→ Mới:</b> ' + pInfo.prov + '</span>');
                   }
                 }).addTo(boundsGroup);
-                legendItems.push({ color: pColor, label: item.name, sub: 'Tỉnh/TP cũ', layer: layerP });
+                legendItems.push({ color: pColor, label: item.name, sub: 'Tỉnh/TP cũ', layer: layerP, partial: false });
               }
               if (boundsGroup.getLayers().length) {
                 renderMergedOutline(outlineFeatures);
@@ -606,6 +620,7 @@
                 if (!nDist || entry.distKey.indexOf(nDist) >= 0 || nDist.indexOf(entry.distKey) >= 0) matched.push(entry.feat);
               }
               if (!matched.length) continue;
+              var partial = isPartialForm(o.form);
               var wColor = PALETTE[w % PALETTE.length];
               var wardLabel = o.ward + ' (' + o.dist + ', ' + o.prov + ')';
               for (var mf = 0; mf < matched.length; mf++) {
@@ -613,19 +628,29 @@
                 outlineFeatures.push(matched[mf]);
               }
               var wLayer = L.geoJSON({ type: 'FeatureCollection', features: matched }, {
-                style: { color: wColor, weight: 2, fillColor: wColor, fillOpacity: 0.2 },
-                onEachFeature: (function (item) {
+                style: {
+                  color: partial ? '#d97706' : wColor,
+                  weight: partial ? 2.5 : 2,
+                  dashArray: partial ? '6, 4' : null,
+                  fillColor: wColor,
+                  fillOpacity: partial ? 0.14 : 0.22
+                },
+                onEachFeature: (function (item, isPart) {
                   return function (f, l) {
-                    l.bindPopup('<b>Cũ: ' + item.ward + '</b><br>' + item.dist + ', ' + item.prov + (item.form ? '<br><i>(' + item.form + ')</i>' : '') + '<br><span style="color:#9d174d;"><b>→ Mới:</b> ' + wInfo.name + ', ' + wInfo.prov + '</span>');
+                    var warnHtml = isPart
+                      ? '<br><span style="color:#b45309;"><b>⚠ Tách một phần:</b> chưa có ranh giới cắt nội bộ</span>'
+                      : '';
+                    l.bindPopup('<b>Cũ: ' + item.ward + '</b><br>' + item.dist + ', ' + item.prov + (item.form ? '<br><i>(' + item.form + ')</i>' : '') + warnHtml + '<br><span style="color:#9d174d;"><b>→ Mới:</b> ' + wInfo.name + ', ' + wInfo.prov + '</span>');
                   };
-                })(o)
+                })(o, partial)
               }).addTo(boundsGroup);
 
               legendItems.push({
                 color: wColor,
                 label: o.ward,
                 sub: o.dist + ', ' + o.prov + (o.form ? ' • ' + o.form : ''),
-                layer: wLayer
+                layer: wLayer,
+                partial: partial
               });
             }
             if (boundsGroup.getLayers().length) {
