@@ -11,7 +11,7 @@
       position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
       z-index: 1000; background: #ffffff; padding: 8px 14px; border-radius: 8px;
       box-shadow: 0 2px 10px rgba(0,0,0,0.25); font-size: 14px; max-width: 92%;
-      text-align: center; color: #0f172a; font-weight: 700;
+      text-align: center; color: #0f172a; font-weight: 700; border: 1px solid transparent;
     }
     .gps-bar {
       position: fixed; top: 54px; right: 10px; z-index: 1000;
@@ -58,6 +58,7 @@
     var btnLocate = document.getElementById('btnLocate');
     var btnWatch = document.getElementById('btnWatch');
 
+    var GPS_LOW_ACCURACY_THRESHOLD_M = 1000;
     var baseStatusText = '';
     var gpsWatchId = null;
     var userMarker = null;
@@ -72,6 +73,7 @@
       baseStatusText = msg;
       infoEl.style.background = '#ffffff';
       infoEl.style.color = '#0f172a';
+      infoEl.style.borderColor = 'transparent';
       infoEl.textContent = msg;
     }
 
@@ -79,6 +81,7 @@
       console.error('[compare-map]', msg);
       infoEl.style.background = '#fef2f2';
       infoEl.style.color = '#991b1b';
+      infoEl.style.borderColor = '#dc2626';
       infoEl.textContent = 'Lỗi: ' + msg;
     }
 
@@ -412,6 +415,7 @@
         var lng = pos.coords.longitude;
         var acc = Math.round(pos.coords.accuracy || 0);
         var pt = [lat, lng];
+        var isLowAcc = acc > GPS_LOW_ACCURACY_THRESHOLD_M;
 
         if (!userMarker) {
           userMarker = L.circleMarker(pt, {
@@ -424,6 +428,11 @@
           userMarker.setLatLng(pt);
           accuracyCircle.setLatLng(pt).setRadius(acc);
         }
+        accuracyCircle.setStyle({
+          color: isLowAcc ? '#d97706' : '#1d4ed8',
+          fillColor: isLowAcc ? '#f59e0b' : '#3b82f6',
+          fillOpacity: isLowAcc ? 0.08 : 0.14
+        });
 
         if (shouldFitOnce && !hasAutoFittedGps) {
           hasAutoFittedGps = true;
@@ -432,20 +441,23 @@
 
         var hit = findMatchedFeatures(lat, lng);
         var coordStr = lat.toFixed(5) + ', ' + lng.toFixed(5) + ' (±' + acc + 'm)';
-        infoEl.style.background = '#ffffff';
-        infoEl.style.color = '#0f172a';
+        var accWarn = isLowAcc ? ' · ⚠ Sai số lớn (>1km, định vị Wi-Fi/IP)' : '';
+
+        infoEl.style.background = isLowAcc ? '#fffbeb' : '#ffffff';
+        infoEl.style.color = isLowAcc ? '#92400e' : '#0f172a';
+        infoEl.style.borderColor = isLowAcc ? '#f59e0b' : 'transparent';
 
         if (hit.labels.length) {
           clearNearestConnector();
           updateHighlight(hit.features);
-          infoEl.textContent = 'GPS: ' + coordStr + ' → Trong: ' + hit.labels.join(' | ');
+          infoEl.textContent = 'GPS: ' + coordStr + ' → Trong: ' + hit.labels.join(' | ') + accWarn;
         } else {
           clearHighlight();
           var nearest = findNearestBoundary(lat, lng);
           updateNearestConnector(lat, lng, nearest);
           infoEl.textContent = nearest
-            ? 'GPS: ' + coordStr + ' → Ngoài vùng vẽ · Cách ~' + formatDistance(nearest.meters) + ' (' + nearest.label + ')'
-            : 'GPS: ' + coordStr + ' → Ngoài ranh giới đang vẽ';
+            ? 'GPS: ' + coordStr + ' → Ngoài vùng vẽ · Cách ~' + formatDistance(nearest.meters) + ' (' + nearest.label + ')' + accWarn
+            : 'GPS: ' + coordStr + ' → Ngoài ranh giới đang vẽ' + accWarn;
         }
         if (userMarker) userMarker.bringToFront();
       }
