@@ -13,6 +13,16 @@
       box-shadow: 0 2px 10px rgba(0,0,0,0.25); font-size: 14px; max-width: 92%;
       text-align: center; color: #0f172a; font-weight: 700;
     }
+    .gps-bar {
+      position: fixed; top: 54px; right: 10px; z-index: 1000;
+      display: flex; gap: 6px;
+    }
+    .gps-btn {
+      background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;
+      border-radius: 8px; padding: 7px 11px; font-size: 13px; font-weight: 700;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.18); cursor: pointer;
+    }
+    .gps-btn.active { background: #1d4ed8; color: #ffffff; border-color: #1e40af; }
     .legend-box {
       position: fixed; bottom: 16px; left: 10px; z-index: 1000;
       background: rgba(255, 255, 255, 0.96); border: 1px solid #cbd5e1;
@@ -34,6 +44,10 @@
 </head>
 <body>
   <div id="info" class="info-box">Khởi tạo bản đồ...</div>
+  <div class="gps-bar">
+    <button id="btnLocate" type="button" class="gps-btn">Định vị</button>
+    <button id="btnWatch" type="button" class="gps-btn">Theo dõi</button>
+  </div>
   <div id="legend" class="legend-box" style="display:none;"></div>
   <div id="map"></div>
 
@@ -41,6 +55,21 @@
   <script>
     var infoEl = document.getElementById('info');
     var legendEl = document.getElementById('legend');
+    var btnLocate = document.getElementById('btnLocate');
+    var btnWatch = document.getElementById('btnWatch');
+
+    var baseStatusText = '';
+    var gpsWatchId = null;
+    var userMarker = null;
+    var accuracyCircle = null;
+    var activeBoundaryEntries = [];
+
+    function setBaseInfo(msg) {
+      baseStatusText = msg;
+      infoEl.style.background = '#ffffff';
+      infoEl.style.color = '#0f172a';
+      infoEl.textContent = msg;
+    }
 
     function showErr(msg) {
       console.error('[compare-map]', msg);
@@ -124,6 +153,84 @@
       return idx;
     }
 
+    /* --- Kiểm tra điểm trong đa giác (Polygon + MultiPolygon + hole + bbox) --- */
+    function getGeometryBBox(geom) {
+      if (!geom) return null;
+      if (geom._bbox) return geom._bbox;
+      var minLng = Infinity, minLat = Infinity, maxLng = -Infinity, maxLat = -Infinity;
+      var polys = geom.type === 'Polygon'
+        ? [geom.coordinates]
+        : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
+      for (var p = 0; p < polys.length; p++) {
+        var rings = polys[p] || [];
+        for (var r = 0; r < rings.length; r++) {
+          var ring = rings[r] || [];
+          for (var c = 0; c < ring.length; c++) {
+            var pt = ring[c];
+            var lng = pt[0], lat = pt[1];
+            if (lng < minLng) minLng = lng;
+            if (lat < minLat) minLat = lat;
+            if (lng > maxLng) maxLng = lng;
+            if (lat > maxLat) maxLat = lat;
+          }
+        }
+      }
+      geom._bbox = { minLng: minLng, minLat: minLat, maxLng: maxLng, maxLat: maxLat };
+      return geom._bbox;
+    }
+
+    function pointInRing(lng, lat, ring) {
+      var inside = false;
+      for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        var xi = ring[i][0], yi = ring[i][1];
+        var xj = ring[j][0], yj = ring[j][1];
+        var dy = (yj - yi) || 1e-12;
+        var intersect = ((yi > lat) !== (yj > lat)) &&
+          (lng < ((xj - xi) * (lat - yi)) / dy + xi);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    function pointInPolygon(lng, lat, rings) {
+      if (!rings || !rings.length || !pointInRing(lng, lat, rings[0])) return false;
+      for (var r = 1; r < rings.length; r++) {
+        if (pointInRing(lng, lat, rings[r])) return false;
+      }
+      return true;
+    }
+
+    function pointInGeometry(lng, lat, geom) {
+      if (!geom) return false;
+      var bbox = getGeometryBBox(geom);
+      if (!bbox || lng < bbox.minLng || lng > bbox.maxLng || lat < bbox.minLat || lat > bbox.maxLat) {
+        return false;
+      }
+      if (geom.type === 'Polygon') {
+        return pointInPolygon(lng, lat, geom.coordinates);
+      }
+      if (geom.type === 'MultiPolygon') {
+        for (var i = 0; i < geom.coordinates.length; i++) {
+          if (pointInPolygon(lng, lat, geom.coordinates[i])) return true;
+        }
+      }
+      return false;
+    }
+
+    function findMatchedBoundaries(lat, lng) {
+      var matched = [];
+      for (var i = 0; i < activeBoundaryEntries.length; i++) {
+        var entry = activeBoundaryEntries[i];
+        var feat = entry.feature;
+        if (feat && pointInGeometry(lng, lat, feat.geometry)) {
+          var pr = feat.properties || {};
+          var label = entry.label || pr.NAME_3 || pr.NAME_1 || 'Ranh giới';
+          if (matched.indexOf(label) === -1) matched.push(label);
+        }
+      }
+      return matched;
+    }
+
     function renderLegend(title, items, map) {
       if (!items.length) return;
       legendEl.style.display = 'block';
@@ -155,12 +262,71 @@
     if (typeof L === 'undefined') {
       showErr('Không tải được thư viện Leaflet.');
     } else {
-      infoEl.textContent = 'Đang dựng nền bản đồ...';
+      setBaseInfo('Đang dựng nền bản đồ...');
       var map = L.map('map', { preferCanvas: true }).setView([10.0452, 105.7469], 10);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         maxZoom: 18,
         attribution: '&copy; OpenStreetMap'
       }).addTo(map);
+
+      function applyGpsPosition(pos, shouldPan) {
+        var lat = pos.coords.latitude;
+        var lng = pos.coords.longitude;
+        var acc = Math.round(pos.coords.accuracy || 0);
+
+        if (!userMarker) {
+          userMarker = L.circleMarker([lat, lng], {
+            radius: 7, color: '#ffffff', weight: 2, fillColor: '#1d4ed8', fillOpacity: 1
+          }).addTo(map);
+          accuracyCircle = L.circle([lat, lng], {
+            radius: acc, color: '#1d4ed8', weight: 1, fillColor: '#3b82f6', fillOpacity: 0.14
+          }).addTo(map);
+        } else {
+          userMarker.setLatLng([lat, lng]);
+          accuracyCircle.setLatLng([lat, lng]).setRadius(acc);
+        }
+        userMarker.bringToFront();
+        if (shouldPan) map.panTo([lat, lng]);
+
+        var matched = findMatchedBoundaries(lat, lng);
+        var coordStr = lat.toFixed(5) + ', ' + lng.toFixed(5) + ' (±' + acc + 'm)';
+        infoEl.style.background = '#ffffff';
+        infoEl.style.color = '#0f172a';
+        infoEl.textContent = matched.length
+          ? 'GPS: ' + coordStr + ' → Trong: ' + matched.join(' | ')
+          : 'GPS: ' + coordStr + ' → Ngoài ranh giới đang vẽ';
+      }
+
+      function handleGpsError(err) {
+        showErr('GPS (' + err.code + '): ' + (err.message || 'Không lấy được vị trí'));
+      }
+
+      var gpsOpts = { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 };
+
+      btnLocate.onclick = function () {
+        if (!navigator.geolocation) return handleGpsError({ code: 0, message: 'Trình duyệt không hỗ trợ GPS' });
+        setBaseInfo('Đang lấy tọa độ GPS...');
+        navigator.geolocation.getCurrentPosition(function (pos) {
+          applyGpsPosition(pos, true);
+        }, handleGpsError, gpsOpts);
+      };
+
+      btnWatch.onclick = function () {
+        if (gpsWatchId !== null) {
+          navigator.geolocation.clearWatch(gpsWatchId);
+          gpsWatchId = null;
+          btnWatch.classList.remove('active');
+          btnWatch.textContent = 'Theo dõi';
+          if (baseStatusText) setBaseInfo(baseStatusText);
+          return;
+        }
+        if (!navigator.geolocation) return handleGpsError({ code: 0, message: 'Trình duyệt không hỗ trợ GPS' });
+        btnWatch.classList.add('active');
+        btnWatch.textContent = 'Đang theo dõi';
+        gpsWatchId = navigator.geolocation.watchPosition(function (pos) {
+          applyGpsPosition(pos, false);
+        }, handleGpsError, gpsOpts);
+      };
 
       var params = new URLSearchParams(window.location.search);
       var scope = (params.get('scope') || 'ward').toLowerCase();
@@ -168,9 +334,9 @@
       var newWard = params.get('newWard') || '';
       var code = params.get('code') || '';
 
-      infoEl.textContent = 'Đang tải new-to-old.json...';
+      setBaseInfo('Đang tải new-to-old.json...');
       fetchJson('./new-to-old.json').then(function (mapping) {
-        infoEl.textContent = 'Đang tải prov-index.json...';
+        setBaseInfo('Đang tải prov-index.json...');
         return fetchJson('./prov-index.json').catch(function () { return {}; }).then(function (provIndex) {
           var provLookup = Object.keys(provIndex || {}).map(function (k) {
             return { key: cleanProv(k), file: provIndex[k] };
@@ -189,6 +355,7 @@
 
           var boundsGroup = L.featureGroup().addTo(map);
           var legendItems = [];
+          activeBoundaryEntries = [];
 
           if (scope === 'prov') {
             var pInfo = mapping.provinces ? mapping.provinces[normLower(newProv)] : null;
@@ -202,7 +369,7 @@
             }
             if (!pInfo) { showErr('Không tìm thấy tỉnh/TP mới: ' + newProv); return; }
 
-            infoEl.textContent = 'Đang tải ' + pInfo.oldProvs.length + ' tỉnh/TP cũ...';
+            setBaseInfo('Đang tải ' + pInfo.oldProvs.length + ' tỉnh/TP cũ...');
             Promise.allSettled(pInfo.oldProvs.map(function (oldPName) {
               return fetchJson(getGeoUrl(oldPName)).then(function (data) {
                 return { name: oldPName, data: data };
@@ -213,6 +380,14 @@
                 if (st.status !== 'fulfilled' || !st.value || !st.value.data) continue;
                 var item = st.value;
                 var pColor = PALETTE[p % PALETTE.length];
+                var feats = (item.data && item.data.features) || [];
+                for (var fi = 0; fi < feats.length; fi++) {
+                  var pr0 = (feats[fi] && feats[fi].properties) || {};
+                  activeBoundaryEntries.push({
+                    feature: feats[fi],
+                    label: (pr0.NAME_3 ? pr0.NAME_3 + ' (' + item.name + ')' : item.name)
+                  });
+                }
                 var layerP = L.geoJSON(item.data, {
                   style: { color: pColor, weight: 1.5, fillColor: pColor, fillOpacity: 0.22 },
                   onEachFeature: function (f, l) {
@@ -224,7 +399,7 @@
               }
               if (boundsGroup.getLayers().length) {
                 map.fitBounds(boundsGroup.getBounds(), { padding: [24, 24] });
-                infoEl.textContent = 'Mới: ' + pInfo.prov + ' (' + legendItems.length + '/' + pInfo.oldProvs.length + ' tỉnh/TP cũ)';
+                setBaseInfo('Mới: ' + pInfo.prov + ' (' + legendItems.length + '/' + pInfo.oldProvs.length + ' tỉnh/TP cũ)');
               } else {
                 showErr('Không tải được GeoJSON tỉnh cũ cho ' + pInfo.prov);
               }
@@ -241,7 +416,7 @@
           }
           if (!wInfo) { showErr('Chưa khớp xã/phường mới: ' + (newWard || code)); return; }
 
-          infoEl.textContent = 'Đang tải ranh giới cũ cho ' + wInfo.name + '...';
+          setBaseInfo('Đang tải ranh giới cũ cho ' + wInfo.name + '...');
           Promise.allSettled(wInfo.oldProvs.map(function (op) {
             return fetchJson(getGeoUrl(op)).then(function (d) { return [op, buildGeoIndex(op, d)]; });
           })).then(function (geoEntries) {
@@ -268,6 +443,10 @@
               }
               if (!matched.length) continue;
               var wColor = PALETTE[w % PALETTE.length];
+              var wardLabel = o.ward + ' (' + o.dist + ', ' + o.prov + ')';
+              for (var mf = 0; mf < matched.length; mf++) {
+                activeBoundaryEntries.push({ feature: matched[mf], label: wardLabel });
+              }
               var wLayer = L.geoJSON({ type: 'FeatureCollection', features: matched }, {
                 style: { color: wColor, weight: 2.5, fillColor: wColor, fillOpacity: 0.34 },
                 onEachFeature: (function (item) {
@@ -286,7 +465,7 @@
             }
             if (boundsGroup.getLayers().length) {
               map.fitBounds(boundsGroup.getBounds(), { padding: [36, 36] });
-              infoEl.textContent = 'Mới: ' + wInfo.name + ' — ' + wInfo.prov + ' (' + legendItems.length + '/' + wInfo.olds.length + ' mảnh cũ)';
+              setBaseInfo('Mới: ' + wInfo.name + ' — ' + wInfo.prov + ' (' + legendItems.length + '/' + wInfo.olds.length + ' mảnh cũ)');
             } else {
               showErr('Mới: ' + wInfo.name + ' (' + wInfo.olds.length + ' mảnh cũ) — chưa khớp đa giác.');
             }
