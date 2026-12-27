@@ -20,7 +20,7 @@
     .gps-btn {
       background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;
       border-radius: 8px; padding: 7px 11px; font-size: 13px; font-weight: 700;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.18); cursor: pointer;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.18); cursor: pointer; white-space: nowrap;
     }
     .gps-btn.active { background: #1d4ed8; color: #ffffff; border-color: #1e40af; }
     .legend-box {
@@ -40,6 +40,33 @@
       margin-top: 2px; border: 1px solid rgba(0,0,0,0.35);
     }
     .legend-sub { display: block; color: #475569; font-size: 12px; }
+
+    @media (max-width: 640px) {
+      .info-box {
+        width: calc(100% - 20px);
+        max-width: calc(100% - 20px);
+        padding: 7px 10px;
+        font-size: 12.5px;
+        line-height: 1.35;
+      }
+      .gps-bar {
+        top: auto;
+        bottom: 16px;
+        right: 10px;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .gps-btn {
+        padding: 8px 11px;
+        font-size: 12.5px;
+      }
+      .legend-box {
+        max-width: calc(100% - 122px);
+        max-height: 36vh;
+        padding: 8px 10px;
+        font-size: 12px;
+      }
+    }
   </style>
 </head>
 <body>
