@@ -6,17 +6,55 @@
   <title>Bản đồ Ranh giới Cũ (Trước 01/07/2025)</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
-    body, html, #map { margin: 0; padding: 0; height: 100%; font-family: system-ui, sans-serif; }
+    html, body, #map { margin: 0; padding: 0; height: 100%; font-family: system-ui, -apple-system, sans-serif; }
     .info-box {
       position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
-      z-index: 1000; background: #fff; padding: 8px 14px; border-radius: 8px;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.25); font-size: 14px; max-width: 92%; text-align: center;
-      color: #0f172a; font-weight: 700;
+      z-index: 1000; background: #ffffff; padding: 8px 14px; border-radius: 8px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.25); font-size: 14px; max-width: 92%;
+      text-align: center; color: #0f172a; font-weight: 700; border: 1px solid transparent;
+    }
+    .gps-bar {
+      position: fixed; top: 54px; right: 10px; z-index: 1000;
+      display: flex; gap: 6px;
+    }
+    .gps-btn {
+      background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;
+      border-radius: 8px; padding: 7px 11px; font-size: 13px; font-weight: 700;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.18); cursor: pointer; white-space: nowrap;
+    }
+    .gps-btn.active { background: #1d4ed8; color: #ffffff; border-color: #1e40af; }
+
+    @media (max-width: 640px) {
+      .info-box {
+        left: 56px;
+        right: 10px;
+        width: calc(100% - 66px);
+        max-width: none;
+        transform: none;
+        padding: 7px 10px;
+        font-size: 12.5px;
+        line-height: 1.35;
+      }
+      .gps-bar {
+        top: auto;
+        bottom: 16px;
+        right: 10px;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .gps-btn {
+        padding: 8px 11px;
+        font-size: 12.5px;
+      }
     }
   </style>
 </head>
 <body>
   <div id="info" class="info-box">Đang tải dữ liệu ranh giới cũ...</div>
+  <div class="gps-bar">
+    <button id="btnLocate" type="button" class="gps-btn">Định vị</button>
+    <button id="btnWatch" type="button" class="gps-btn">Theo dõi</button>
+  </div>
   <div id="map"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -27,6 +65,38 @@
     const ward = params.get('ward') || '';
     const levelParam = (params.get('level') || '').toLowerCase();
     const viewLevel = (levelParam === 'district' || (!ward && dist)) ? 'district' : 'ward';
+    const autoGps = (params.get('gps') || '').toLowerCase();
+
+    const infoEl = document.getElementById('info');
+    const btnLocate = document.getElementById('btnLocate');
+    const btnWatch = document.getElementById('btnWatch');
+
+    const GPS_LOW_ACCURACY_THRESHOLD_M = 1000;
+    let baseStatusText = '';
+    let gpsWatchId = null;
+    let userMarker = null;
+    let accuracyCircle = null;
+    let nearestConnectorLine = null;
+    let nearestEdgeDot = null;
+    let highlightLayer = null;
+    let hasAutoFittedGps = false;
+    let activeBoundaryEntries = [];
+
+    function setBaseInfo(msg) {
+      baseStatusText = msg;
+      infoEl.style.background = '#ffffff';
+      infoEl.style.color = '#0f172a';
+      infoEl.style.borderColor = 'transparent';
+      infoEl.textContent = msg;
+    }
+
+    function showErr(msg) {
+      console.error('[old-map]', msg);
+      infoEl.style.background = '#fef2f2';
+      infoEl.style.color = '#991b1b';
+      infoEl.style.borderColor = '#dc2626';
+      infoEl.textContent = 'Lỗi: ' + msg;
+    }
 
     const normalize = s => (s || '')
       .toLowerCase()
@@ -48,7 +118,229 @@
       attribution: '&copy; OpenStreetMap'
     }).addTo(map);
 
-    const infoEl = document.getElementById('info');
+    /* --- Dò điểm trong đa giác + khoảng cách mép gần nhất --- */
+    function getGeometryBBox(geom) {
+      if (!geom) return null;
+      if (geom._bbox) return geom._bbox;
+      let minLng = Infinity, minLat = Infinity, maxLng = -Infinity, maxLat = -Infinity;
+      const polys = geom.type === 'Polygon' ? [geom.coordinates] : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
+      for (const rings of polys) {
+        for (const ring of (rings || [])) {
+          for (const pt of (ring || [])) {
+            const [lng, lat] = pt;
+            if (lng < minLng) minLng = lng;
+            if (lat < minLat) minLat = lat;
+            if (lng > maxLng) maxLng = lng;
+            if (lat > maxLat) maxLat = lat;
+          }
+        }
+      }
+      geom._bbox = { minLng, minLat, maxLng, maxLat };
+      return geom._bbox;
+    }
+
+    function pointInRing(lng, lat, ring) {
+      let inside = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [xi, yi] = ring[i], [xj, yj] = ring[j];
+        const dy = (yj - yi) || 1e-12;
+        if (((yi > lat) !== (yj > lat)) && (lng < ((xj - xi) * (lat - yi)) / dy + xi)) inside = !inside;
+      }
+      return inside;
+    }
+
+    function pointInPolygon(lng, lat, rings) {
+      if (!rings || !rings.length || !pointInRing(lng, lat, rings[0])) return false;
+      for (let r = 1; r < rings.length; r++) if (pointInRing(lng, lat, rings[r])) return false;
+      return true;
+    }
+
+    function pointInGeometry(lng, lat, geom) {
+      if (!geom) return false;
+      const b = getGeometryBBox(geom);
+      if (!b || lng < b.minLng || lng > b.maxLng || lat < b.minLat || lat > b.maxLat) return false;
+      if (geom.type === 'Polygon') return pointInPolygon(lng, lat, geom.coordinates);
+      if (geom.type === 'MultiPolygon') return geom.coordinates.some(rings => pointInPolygon(lng, lat, rings));
+      return false;
+    }
+
+    function haversineMeters(lat1, lng1, lat2, lng2) {
+      const R = 6371000, toRad = Math.PI / 180;
+      const dLat = (lat2 - lat1) * toRad, dLng = (lng2 - lng1) * toRad;
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLng / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function projectToSegment(lat, lng, lat1, lng1, lat2, lng2) {
+      const cosLat = Math.cos(lat * Math.PI / 180);
+      const px = (lng - lng1) * cosLat, py = lat - lat1;
+      const vx = (lng2 - lng1) * cosLat, vy = lat2 - lat1;
+      const lenSq = vx * vx + vy * vy;
+      const t = Math.max(0, Math.min(1, lenSq > 0 ? (px * vx + py * vy) / lenSq : 0));
+      const projLng = lng1 + t * (lng2 - lng1), projLat = lat1 + t * (lat2 - lat1);
+      return { meters: haversineMeters(lat, lng, projLat, projLng), lat: projLat, lng: projLng };
+    }
+
+    function minDistanceToGeometry(lat, lng, geom) {
+      if (!geom) return null;
+      const polys = geom.type === 'Polygon' ? [geom.coordinates] : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
+      let best = null;
+      for (const rings of polys) {
+        for (const ring of (rings || [])) {
+          for (let i = 0; i < ring.length - 1; i++) {
+            const a = ring[i], b = ring[i + 1];
+            const proj = projectToSegment(lat, lng, a[1], a[0], b[1], b[0]);
+            if (!best || proj.meters < best.meters) best = proj;
+          }
+        }
+      }
+      return best;
+    }
+
+    function findNearestBoundary(lat, lng) {
+      let best = null;
+      for (const entry of activeBoundaryEntries) {
+        const geom = entry.feature && entry.feature.geometry;
+        if (!geom) continue;
+        const b = getGeometryBBox(geom);
+        if (b && best) {
+          const pad = (best.meters / 111000) + 0.02;
+          if (lng < b.minLng - pad || lng > b.maxLng + pad || lat < b.minLat - pad || lat > b.maxLat + pad) continue;
+        }
+        const proj = minDistanceToGeometry(lat, lng, geom);
+        if (proj && (!best || proj.meters < best.meters)) {
+          const pr = entry.feature.properties || {};
+          best = { label: entry.label || pr.NAME_3 || pr.NAME_1 || 'Ranh giới', meters: proj.meters, lat: proj.lat, lng: proj.lng };
+        }
+      }
+      return best;
+    }
+
+    function formatDistance(m) {
+      return !isFinite(m) ? '' : (m < 1000 ? Math.round(m) + 'm' : (m / 1000).toFixed(2) + 'km');
+    }
+
+    function clearNearestConnector() {
+      if (nearestConnectorLine && map.hasLayer(nearestConnectorLine)) map.removeLayer(nearestConnectorLine);
+      if (nearestEdgeDot && map.hasLayer(nearestEdgeDot)) map.removeLayer(nearestEdgeDot);
+      nearestConnectorLine = nearestEdgeDot = null;
+    }
+
+    function clearHighlight() {
+      if (highlightLayer && map.hasLayer(highlightLayer)) map.removeLayer(highlightLayer);
+      highlightLayer = null;
+    }
+
+    function updateNearestConnector(lat, lng, nearest) {
+      if (!nearest || !isFinite(nearest.lat) || !isFinite(nearest.lng)) return clearNearestConnector();
+      const edgePt = [nearest.lat, nearest.lng];
+      const pts = [[lat, lng], edgePt];
+      if (!nearestConnectorLine) {
+        nearestConnectorLine = L.polyline(pts, { color: '#dc2626', weight: 2.5, dashArray: '6, 6', opacity: 0.92 }).addTo(map);
+      } else nearestConnectorLine.setLatLngs(pts);
+      if (!nearestEdgeDot) {
+        nearestEdgeDot = L.circleMarker(edgePt, { radius: 5, color: '#ffffff', weight: 1.5, fillColor: '#dc2626', fillOpacity: 1 }).addTo(map);
+      } else nearestEdgeDot.setLatLng(edgePt);
+      nearestConnectorLine.bringToFront();
+      nearestEdgeDot.bringToFront();
+    }
+
+    function updateHighlight(features) {
+      clearHighlight();
+      if (!features || !features.length) return;
+      highlightLayer = L.geoJSON({ type: 'FeatureCollection', features }, {
+        style: { color: '#0f172a', weight: 4, fillColor: '#facc15', fillOpacity: 0.25 },
+        interactive: false
+      }).addTo(map);
+      highlightLayer.bringToFront();
+    }
+
+    function applyGpsPosition(pos, shouldFitOnce) {
+      const lat = pos.coords.latitude, lng = pos.coords.longitude;
+      const acc = Math.round(pos.coords.accuracy || 0);
+      const pt = [lat, lng];
+      const isLowAcc = acc > GPS_LOW_ACCURACY_THRESHOLD_M;
+
+      if (!userMarker) {
+        userMarker = L.circleMarker(pt, { radius: 7, color: '#ffffff', weight: 2, fillColor: '#1d4ed8', fillOpacity: 1 }).addTo(map);
+        accuracyCircle = L.circle(pt, { radius: acc, color: '#1d4ed8', weight: 1, fillColor: '#3b82f6', fillOpacity: 0.14 }).addTo(map);
+      } else {
+        userMarker.setLatLng(pt);
+        accuracyCircle.setLatLng(pt).setRadius(acc);
+      }
+      accuracyCircle.setStyle({
+        color: isLowAcc ? '#d97706' : '#1d4ed8',
+        fillColor: isLowAcc ? '#f59e0b' : '#3b82f6',
+        fillOpacity: isLowAcc ? 0.08 : 0.14
+      });
+      if (shouldFitOnce && !hasAutoFittedGps) { hasAutoFittedGps = true; map.panTo(pt); }
+
+      const matchedFeatures = [], labels = [];
+      for (const entry of activeBoundaryEntries) {
+        const feat = entry.feature;
+        if (feat && pointInGeometry(lng, lat, feat.geometry)) {
+          matchedFeatures.push(feat);
+          const lbl = entry.label || (feat.properties && feat.properties.NAME_3) || 'Ranh giới';
+          if (!labels.includes(lbl)) labels.push(lbl);
+        }
+      }
+
+      const coordStr = `${lat.toFixed(5)}, ${lng.toFixed(5)} (±${acc}m)`;
+      const accWarn = isLowAcc ? ' · ⚠ Sai số lớn (>1km, định vị Wi-Fi/IP)' : '';
+      infoEl.style.background = isLowAcc ? '#fffbeb' : '#ffffff';
+      infoEl.style.color = isLowAcc ? '#92400e' : '#0f172a';
+      infoEl.style.borderColor = isLowAcc ? '#f59e0b' : 'transparent';
+
+      if (labels.length) {
+        clearNearestConnector();
+        updateHighlight(matchedFeatures);
+        infoEl.textContent = `GPS: ${coordStr} → Trong: ${labels.join(' | ')}${accWarn}`;
+      } else {
+        clearHighlight();
+        const nearest = findNearestBoundary(lat, lng);
+        updateNearestConnector(lat, lng, nearest);
+        infoEl.textContent = nearest
+          ? `GPS: ${coordStr} → Ngoài vùng vẽ · Cách ~${formatDistance(nearest.meters)} (${nearest.label})${accWarn}`
+          : `GPS: ${coordStr} → Ngoài ranh giới đang vẽ${accWarn}`;
+      }
+      userMarker.bringToFront();
+    }
+
+    function handleGpsError(err) {
+      clearNearestConnector();
+      clearHighlight();
+      showErr(`GPS (${err.code}): ${err.message || 'Không lấy được vị trí'}`);
+    }
+
+    const gpsOpts = { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 };
+
+    btnLocate.onclick = () => {
+      if (!navigator.geolocation) return handleGpsError({ code: 0, message: 'Trình duyệt không hỗ trợ GPS' });
+      setBaseInfo('Đang lấy tọa độ GPS...');
+      navigator.geolocation.getCurrentPosition(pos => applyGpsPosition(pos, true), handleGpsError, gpsOpts);
+    };
+
+    btnWatch.onclick = () => {
+      if (gpsWatchId !== null) {
+        navigator.geolocation.clearWatch(gpsWatchId);
+        gpsWatchId = null;
+        clearNearestConnector();
+        clearHighlight();
+        btnWatch.classList.remove('active');
+        btnWatch.textContent = 'Theo dõi';
+        if (baseStatusText) setBaseInfo(baseStatusText);
+        return;
+      }
+      if (!navigator.geolocation) return handleGpsError({ code: 0, message: 'Trình duyệt không hỗ trợ GPS' });
+      btnWatch.classList.add('active');
+      btnWatch.textContent = 'Đang theo dõi';
+      gpsWatchId = navigator.geolocation.watchPosition(pos => applyGpsPosition(pos, false), handleGpsError, gpsOpts);
+    };
+
+    function triggerAutoGpsIfNeeded() {
+      if (autoGps === 'watch' && gpsWatchId === null) btnWatch.click();
+      else if ((autoGps === '1' || autoGps === 'true') && !userMarker) btnLocate.click();
+    }
 
     async function resolveGeojsonFile(provText) {
       const target = stripDiacritics(provText);
@@ -68,7 +360,7 @@
 
     (async () => {
       if (!prov) {
-        infoEl.textContent = 'Thiếu tham số tỉnh/thành (prov).';
+        showErr('Thiếu tham số tỉnh/thành (prov).');
         return;
       }
       try {
@@ -86,6 +378,7 @@
           return nDist && (normalize(p.NAME_2).includes(nDist) || nDist.includes(normalize(p.NAME_2)));
         });
 
+        activeBoundaryEntries = [];
         let targetLayer = null;
 
         const baseLayer = L.geoJSON(data, {
@@ -113,9 +406,19 @@
 
             if (viewLevel === 'ward' && isSameDist && isSameWard) {
               targetLayer = l;
+              activeBoundaryEntries.push({ feature: f, label: `${p.NAME_3 || ''} (${p.NAME_2 || ''}, ${p.NAME_1 || ''})` });
+            } else if (viewLevel === 'district' && isSameDist) {
+              activeBoundaryEntries.push({ feature: f, label: `${p.NAME_3 || ''} (${p.NAME_2 || ''}, ${p.NAME_1 || ''})` });
             }
           }
         }).addTo(map);
+
+        if (!activeBoundaryEntries.length) {
+          activeBoundaryEntries = features.map(f => {
+            const p = f.properties || {};
+            return { feature: f, label: `${p.NAME_3 || ''} (${p.NAME_2 || ''}, ${p.NAME_1 || ''})` };
+          });
+        }
 
         if (viewLevel === 'district' && distFeatures.length) {
           const distOutline = L.geoJSON({ type: 'FeatureCollection', features: distFeatures }, {
@@ -123,7 +426,7 @@
             style: { color: '#1e3a8a', weight: 3.5, fillOpacity: 0 }
           }).addTo(map);
           map.fitBounds(distOutline.getBounds(), { padding: [30, 30] });
-          infoEl.textContent = `Quận/Huyện cũ: ${dist} — ${prov}`;
+          setBaseInfo(`Quận/Huyện cũ: ${dist} — ${prov}`);
         } else if (targetLayer) {
           if (distFeatures.length) {
             L.geoJSON({ type: 'FeatureCollection', features: distFeatures }, {
@@ -134,13 +437,14 @@
           targetLayer.bringToFront();
           map.fitBounds(targetLayer.getBounds(), { padding: [30, 30] });
           targetLayer.openPopup();
-          infoEl.textContent = `Xã/Phường cũ: ${ward} — ${dist}, ${prov}`;
+          setBaseInfo(`Xã/Phường cũ: ${ward} — ${dist}, ${prov}`);
         } else {
           map.fitBounds(baseLayer.getBounds());
-          infoEl.textContent = `Không khớp chính xác. Đang hiển thị toàn ${prov}.`;
+          setBaseInfo(`Không khớp chính xác. Đang hiển thị toàn ${prov}.`);
         }
+        triggerAutoGpsIfNeeded();
       } catch (err) {
-        infoEl.textContent = 'Lỗi tải dữ liệu: ' + err.message;
+        showErr('Lỗi tải dữ liệu: ' + err.message);
       }
     })();
   </script>
